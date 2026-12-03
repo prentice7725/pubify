@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/batch-status.schema.json",
+  "title": "Batch status",
+  "description": "batch-status.json of `techbook convert-batch` (FR-021), rewritten whenever a book starts or ends. A cancelled batch (Ctrl+C) keeps it with state 'cancelled'; --resume converts the cancelled books again.",
+  "type": "object",
+  "required": ["schema", "schema_version", "state", "started_at", "updated_at", "counts", "books"],
+  "additionalProperties": false,
+  "$defs": {
+    "time": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"},
+    "book_status": {"enum": ["pending", "running", "done", "skipped", "kept_pdf", "failed", "cancelled"]}
+  },
+  "properties": {
+    "schema": {"const": "techbook.batch-status"},
+    "schema_version": {"const": "0.1"},
+    "state": {"enum": ["running", "finished", "cancelled"]},
+    "started_at": {"$ref": "#/$defs/time"},
+    "updated_at": {"$ref": "#/$defs/time"},
+    "finished_at": {"$ref": "#/$defs/time"},
+    "counts": {
+      "type": "object",
+      "required": ["pending", "running", "done", "skipped", "kept_pdf", "failed", "cancelled"],
+      "additionalProperties": false,
+      "properties": {
+        "pending": {"type": "integer", "minimum": 0},
+        "running": {"type": "integer", "minimum": 0},
+        "done": {"type": "integer", "minimum": 0},
+        "skipped": {"type": "integer", "minimum": 0},
+        "kept_pdf": {"type": "integer", "minimum": 0},
+        "failed": {"type": "integer", "minimum": 0},
+        "cancelled": {"type": "integer", "minimum": 0}
+      }
+    },
+    "books": {
+      "type": "array",
+      "description": "In input order.",
+      "items": {
+        "type": "object",
+        "required": ["file_name", "path", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "file_name": {"type": "string"},
+          "path": {"type": "string", "description": "The input path as given or found in a folder."},
+          "status": {"$ref": "#/$defs/book_status"},
+          "output": {"type": "string", "description": "Book folder name under the batch output directory."},
+          "exit_code": {"enum": [0, 2, 3, 4, 130]},
+          "seconds": {"type": "number", "minimum": 0},
+          "started_at": {"$ref": "#/$defs/time"},
+          "finished_at": {"$ref": "#/$defs/time"},
+          "reason": {"type": "string"},
+          "error": {"type": "string"},
+          "trace": {"type": "string"}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+target/
+books/
+out/
+output/
+tests/golden_private/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.crafthelm/runs/
+.crafthelm/memory/

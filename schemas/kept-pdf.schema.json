@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/kept-pdf.schema.json",
+  "title": "Book kept as PDF",
+  "description": "kept-pdf.json: written instead of an EPUB when a book's tier is 3 (keep as PDF, ADR-027) and --force was not given. The $defs/tier record is also kept in the QA report of every converted book.",
+  "type": "object",
+  "required": ["schema", "schema_version", "file_name", "source_sha256", "tier", "message"],
+  "additionalProperties": false,
+  "$defs": {
+    "tier": {
+      "type": "object",
+      "required": ["applied", "name", "decided_by", "suggested", "reason", "declared", "features"],
+      "additionalProperties": false,
+      "properties": {
+        "applied": {"enum": [1, 2, 3]},
+        "name": {"enum": ["IT", "general", "keep as PDF"]},
+        "decided_by": {"type": "string", "description": "--tier, the tiers file path, or 'suggestion'."},
+        "suggested": {"enum": [1, 2, 3]},
+        "reason": {"type": "string", "description": "Why the numbers suggest that tier."},
+        "declared": {"enum": [1, 2, 3, null]},
+        "features": {
+          "type": "object",
+          "required": ["pages", "figure_area_share", "figure_heavy_pages", "figures_per_page", "code_lines_per_page", "text_chars_per_page"],
+          "additionalProperties": false,
+          "properties": {
+            "pages": {"type": "integer", "minimum": 0},
+            "figure_area_share": {"type": "number", "minimum": 0},
+            "figure_heavy_pages": {"type": "number", "minimum": 0},
+            "figures_per_page": {"type": "number", "minimum": 0},
+            "code_lines_per_page": {"type": "number", "minimum": 0},
+            "text_chars_per_page": {"type": "number", "minimum": 0}
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema": {"const": "techbook.kept-pdf"},
+    "schema_version": {"const": "0.1"},
+    "file_name": {"type": "string"},
+    "source_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+    "tier": {"$ref": "#/$defs/tier"},
+    "message": {"type": "string"}
+  }
+}

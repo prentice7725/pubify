@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/overrides.schema.json",
+  "title": "Review overrides (human corrections)",
+  "description": "Review v0.2 R-05. Corrections a reviewer made after comparing a block with the source crop. Applied on rebuild; the engine value is kept in the override ledger of the QA report.",
+  "type": "object",
+  "required": ["schema", "schema_version", "source_sha256", "overrides"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.overrides"},
+    "schema_version": {"const": "0.2"},
+    "source_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+    "overrides": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "action", "reason", "author"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+          "block_id": {"type": "string"},
+          "action": {"enum": ["replace_code", "replace_text", "set_kind", "drop", "merge_next", "split", "reparse_page", "set_region"],
+                     "description": "merge_next joins the block with the next one in reading order; split cuts its text at the character position 'at' (the second part gets the id '<block_id>s1'); reparse_page replaces the blocks of 'page_index' with those of 'engine' (applied before cleanup, ids 'p<page>-r<n>'); set_region replaces the blocks of 'page_index' lying mostly inside 'bbox' with one block of 'region_kind' (id 'p<page>-<override id>')."},
+          "logical_text": {"type": "string"},
+          "text": {"type": "string"},
+          "kind": {"enum": ["heading", "paragraph", "list", "code", "caption", "footnote", "page_artifact"]},
+          "at": {"type": "integer", "minimum": 1},
+          "page_index": {"type": "integer", "minimum": 0},
+          "engine": {"enum": ["docling"]},
+          "bbox": {"$ref": "common.schema.json#/$defs/bbox", "description": "set_region: the rectangle in canonical page points (top-left origin)."},
+          "region_kind": {"enum": ["figure", "table", "code"]},
+          "reason": {"type": "string", "minLength": 1},
+          "author": {"type": "string", "minLength": 1}
+        },
+        "allOf": [
+          {"if": {"properties": {"action": {"const": "replace_code"}}}, "then": {"required": ["block_id", "logical_text"]}},
+          {"if": {"properties": {"action": {"const": "replace_text"}}}, "then": {"required": ["block_id", "text"]}},
+          {"if": {"properties": {"action": {"const": "set_kind"}}}, "then": {"required": ["block_id", "kind"]}},
+          {"if": {"properties": {"action": {"enum": ["drop", "merge_next"]}}}, "then": {"required": ["block_id"]}},
+          {"if": {"properties": {"action": {"const": "split"}}}, "then": {"required": ["block_id", "at"]}},
+          {"if": {"properties": {"action": {"const": "reparse_page"}}}, "then": {"required": ["page_index", "engine"]}},
+          {"if": {"properties": {"action": {"const": "set_region"}}}, "then": {"required": ["page_index", "bbox", "region_kind"]}}
+        ]
+      }
+    }
+  }
+}

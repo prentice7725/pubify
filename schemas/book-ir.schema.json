@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/book-ir.schema.json",
+  "title": "Canonical Book IR",
+  "description": "Engine-neutral book representation (ARCHITECTURE C, review v0.2 R-02/R-03/R-04/R-06). Every block carries source spans and provenance.",
+  "type": "object",
+  "required": ["schema", "schema_version", "document", "pages", "sections", "blocks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.book-ir"},
+    "schema_version": {"const": "0.2"},
+    "document": {
+      "type": "object",
+      "required": ["source_sha256", "source_page_count", "languages"],
+      "additionalProperties": false,
+      "properties": {
+        "source_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+        "source_page_count": {"type": "integer", "minimum": 1},
+        "title": {"type": ["string", "null"]},
+        "authors": {"type": "array", "items": {"type": "string"}},
+        "languages": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/language"}, "minItems": 1}
+      }
+    },
+    "pages": {
+      "type": "array",
+      "items": {"$ref": "common.schema.json#/$defs/page_geometry"}
+    },
+    "sections": {
+      "type": "array",
+      "description": "Logical book hierarchy (chapters/sections). Reading order of blocks is the order of block_ids.",
+      "items": {
+        "type": "object",
+        "required": ["id", "level", "title", "block_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+          "level": {"type": "integer", "minimum": 0},
+          "title": {"type": "string"},
+          "parent_id": {"type": ["string", "null"]},
+          "block_ids": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "blocks": {"type": "array", "items": {"$ref": "#/$defs/block"}}
+  },
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "required": ["engine", "engine_version", "transforms"],
+      "additionalProperties": false,
+      "properties": {
+        "engine": {"type": "string", "description": "native | docling | ... | human_override"},
+        "engine_version": {"type": "string"},
+        "config_hash": {"$ref": "common.schema.json#/$defs/sha256"},
+        "transforms": {"type": "array", "items": {"type": "string"}, "description": "Ordered list of transforms applied after extraction."},
+        "override_id": {"type": ["string", "null"], "description": "Set when a human review override replaced engine output; the engine value is kept in the override ledger."}
+      }
+    },
+    "block_qa": {
+      "type": "object",
+      "required": ["status", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "common.schema.json#/$defs/block_check_status"},
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "rule": {"type": "string"},
+              "status": {"$ref": "common.schema.json#/$defs/block_check_status"},
+              "detail": {"type": "string"}
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "description": "A block may only be PASS if at least one check ran and none failed or awaits review.",
+          "if": {"properties": {"status": {"const": "PASS"}}},
+          "then": {
+            "properties": {
+              "checks": {
+                "minItems": 1,
+                "items": {"properties": {"status": {"enum": ["PASS", "NOT_APPLICABLE"]}}}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "code_content": {
+      "type": "object",
+      "required": ["observed_text", "logical_text", "evidence_grade", "line_count", "normalization_log"],
+      "additionalProperties": false,
+      "properties": {
+        "language": {"type": ["string", "null"]},
+        "observed_text": {"type": "string", "description": "Text as read from the PDF text layer, before any reconstruction."},
+        "logical_text": {"type": "string", "description": "Reconstructed logical source (indentation from glyph x-positions, callouts removed). The only text a publisher may render as code."},
+        "evidence_grade": {
+          "enum": ["byte_exact_source", "logical_reviewed", "logical_unreviewed", "uncertain"],
+          "description": "byte_exact_source: compared against an original source file. logical_reviewed: a human compared logical_text to the rendered PDF. logical_unreviewed: reconstructed, not reviewed. uncertain: reconstruction ambiguous."
+        },
+        "source_file_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+        "line_count": {"type": "integer", "minimum": 0},
+        "leading_whitespace_signature": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "normalization_log": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["op", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "op": {"enum": ["indent_from_geometry", "callout_removed", "line_number_removed", "unicode_normalized", "line_joined", "other"]},
+              "detail": {"type": "string"},
+              "line": {"type": ["integer", "null"], "minimum": 0}
+            }
+          }
+        },
+        "annotations": {
+          "type": "array",
+          "description": "Callouts / line numbers separated from code (FR-006).",
+          "items": {
+            "type": "object",
+            "required": ["kind", "text", "line"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"enum": ["callout", "line_number", "arrow", "highlight", "other"]},
+              "text": {"type": "string"},
+              "line": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "syntax_check": {
+          "type": "object",
+          "required": ["status"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"$ref": "common.schema.json#/$defs/block_check_status"},
+            "parser": {"type": "string"},
+            "detail": {"type": "string"}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "description": "R-02: byte-exact claims require the original source file hash.",
+          "if": {"properties": {"evidence_grade": {"const": "byte_exact_source"}}},
+          "then": {"required": ["source_file_sha256"]}
+        }
+      ]
+    },
+    "table_cell": {
+      "type": "object",
+      "required": ["row", "col", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "row": {"type": "integer", "minimum": 0},
+        "col": {"type": "integer", "minimum": 0},
+        "rowspan": {"type": "integer", "minimum": 1, "default": 1},
+        "colspan": {"type": "integer", "minimum": 1, "default": 1},
+        "text": {"type": "string"},
+        "is_header": {"type": "boolean"},
+        "header_path": {"type": "array", "items": {"type": "string"}, "description": "R-15: full merged-header path applying to this cell."},
+        "bbox": {"$ref": "common.schema.json#/$defs/bbox"}
+      }
+    },
+    "table_content": {
+      "type": "object",
+      "required": ["n_rows", "n_cols", "cells", "crop_asset_id"],
+      "additionalProperties": false,
+      "properties": {
+        "n_rows": {"type": "integer", "minimum": 1},
+        "n_cols": {"type": "integer", "minimum": 1},
+        "cells": {"type": "array", "items": {"$ref": "#/$defs/table_cell"}, "minItems": 1},
+        "crop_asset_id": {"type": "string", "description": "Original-region image is always kept (D3)."},
+        "has_merged_cells": {"type": "boolean"}
+      }
+    },
+    "figure_content": {
+      "type": "object",
+      "required": ["asset_id", "origin", "alt"],
+      "additionalProperties": false,
+      "properties": {
+        "asset_id": {"type": "string"},
+        "origin": {"enum": ["raster", "vector", "mixed"]},
+        "render_dpi": {"type": "number", "exclusiveMinimum": 0},
+        "detail_asset_ids": {"type": "array", "items": {"type": "string"}},
+        "alt": {"type": "string"},
+        "without_text": {"type": "boolean", "description": "Text set over the picture is read as text blocks; the image is cut from a render without the page's text."}
+      }
+    },
+    "text_content": {
+      "type": "object",
+      "required": ["text"],
+      "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string"},
+        "level": {"type": "integer", "minimum": 0},
+        "list_marker": {"type": "string"},
+        "target_block_id": {"type": ["string", "null"], "description": "For captions/footnote refs."},
+        "note_refs": {
+          "type": "array",
+          "description": "Footnote references in the text: the printed number at offset/length links to the footnote block.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["offset", "length", "target_block_id", "id"],
+            "properties": {
+              "offset": {"type": "integer", "minimum": 0},
+              "length": {"type": "integer", "minimum": 1},
+              "target_block_id": {"type": "string"},
+              "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$", "description": "Element id of the reference, the footnote's link back."}
+            }
+          }
+        },
+        "note_ref_id": {"type": "string", "description": "On a footnote: element id of its first reference in the text."},
+        "toc": {
+          "type": "object",
+          "description": "Entry of a printed table of contents (F-20): printed page label and the target page, from a link annotation or the label.",
+          "additionalProperties": false,
+          "required": ["label", "target_page"],
+          "properties": {
+            "label": {"type": ["string", "null"]},
+            "target_page": {"type": ["integer", "null"], "minimum": 0}
+          }
+        }
+      }
+    },
+    "block": {
+      "type": "object",
+      "required": ["id", "kind", "source_spans", "provenance", "content", "links", "qa"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+        "kind": {"enum": ["heading", "paragraph", "list", "code", "table", "figure", "caption", "footnote", "reference", "callout", "page_artifact"]},
+        "source_spans": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/source_span"}, "minItems": 1},
+        "provenance": {"$ref": "#/$defs/provenance"},
+        "content": {"type": "object"},
+        "links": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "caption_block_id": {"type": ["string", "null"]},
+            "parent_section_id": {"type": ["string", "null"]},
+            "continues_from": {"type": ["string", "null"], "description": "R-03: previous fragment id when a block was split by the source layout."},
+            "continues_to": {"type": ["string", "null"]},
+            "continuation_evidence": {"type": "string"}
+          }
+        },
+        "qa": {"$ref": "#/$defs/block_qa"}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "code"}}}, "then": {"properties": {"content": {"$ref": "#/$defs/code_content"}}}},
+        {"if": {"properties": {"kind": {"const": "table"}}}, "then": {"properties": {"content": {"$ref": "#/$defs/table_content"}}}},
+        {"if": {"properties": {"kind": {"const": "figure"}}}, "then": {"properties": {"content": {"$ref": "#/$defs/figure_content"}}}},
+        {"if": {"properties": {"kind": {"enum": ["heading", "paragraph", "list", "caption", "footnote", "reference", "callout", "page_artifact"]}}}, "then": {"properties": {"content": {"$ref": "#/$defs/text_content"}}}},
+        {
+          "description": "R-03: merging fragments requires recorded evidence.",
+          "if": {
+            "properties": {"links": {"anyOf": [
+              {"properties": {"continues_from": {"type": "string"}}, "required": ["continues_from"]},
+              {"properties": {"continues_to": {"type": "string"}}, "required": ["continues_to"]}
+            ]}},
+            "required": ["links"]
+          },
+          "then": {"properties": {"links": {"required": ["continuation_evidence"]}}}
+        }
+      ]
+    }
+  }
+}

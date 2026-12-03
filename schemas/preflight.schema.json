@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/preflight.schema.json",
+  "title": "Preflight (triage) report produced by `techbook inspect`",
+  "description": "FR-001. One file per input PDF. Describes the source without interpreting content.",
+  "type": "object",
+  "required": ["schema", "schema_version", "generated_at", "tool", "input", "execution", "document", "classification", "pages", "summary", "issues"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.preflight"},
+    "schema_version": {"const": "0.2"},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "tool": {
+      "type": "object",
+      "required": ["name", "version", "dependencies"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"const": "techbook"},
+        "version": {"type": "string"},
+        "dependencies": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/tool_version"}}
+      }
+    },
+    "input": {
+      "type": "object",
+      "required": ["file_name", "size_bytes", "sha256_before", "sha256_after", "unchanged"],
+      "additionalProperties": false,
+      "properties": {
+        "file_name": {"type": "string", "description": "Base name only; absolute paths are not recorded."},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "sha256_before": {"$ref": "common.schema.json#/$defs/sha256"},
+        "sha256_after": {"$ref": "common.schema.json#/$defs/sha256"},
+        "unchanged": {"type": "boolean"}
+      }
+    },
+    "execution": {
+      "type": "object",
+      "required": ["status", "exit_code", "pages_examined", "limits", "elapsed_seconds"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "common.schema.json#/$defs/execution_status"},
+        "exit_code": {"enum": [0, 2, 3, 4]},
+        "pages_examined": {"type": "integer", "minimum": 0},
+        "limits": {
+          "type": "object",
+          "required": ["max_pages", "timeout_seconds"],
+          "additionalProperties": false,
+          "properties": {
+            "max_pages": {"type": "integer", "minimum": 1},
+            "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
+            "hit": {"enum": [null, "max_pages", "timeout"]}
+          }
+        },
+        "elapsed_seconds": {"type": "number", "minimum": 0}
+      }
+    },
+    "document": {
+      "type": "object",
+      "required": ["page_count", "pdf_version", "encrypted", "metadata", "declared_language", "outline"],
+      "additionalProperties": false,
+      "properties": {
+        "page_count": {"type": ["integer", "null"], "minimum": 0},
+        "pdf_version": {"type": ["string", "null"]},
+        "encrypted": {"type": "boolean"},
+        "security_handler_revision": {"type": ["integer", "null"]},
+        "metadata": {"type": "object", "additionalProperties": {"type": "string"}},
+        "declared_language": {"type": ["string", "null"], "description": "Catalog /Lang, as written."},
+        "outline": {
+          "type": "object",
+          "required": ["item_count", "max_depth", "items"],
+          "additionalProperties": false,
+          "properties": {
+            "item_count": {"type": "integer", "minimum": 0},
+            "max_depth": {"type": "integer", "minimum": 0},
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["level", "title", "page_index"],
+                "additionalProperties": false,
+                "properties": {
+                  "level": {"type": "integer", "minimum": 0},
+                  "title": {"type": "string"},
+                  "page_index": {"oneOf": [{"$ref": "common.schema.json#/$defs/page_index"}, {"type": "null"}]}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "classification": {
+      "type": "object",
+      "required": ["kind", "reasons", "languages"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["text", "mixed", "scan", "unknown"]},
+        "reasons": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "languages": {
+          "type": "array",
+          "description": "Detected scripts mapped to languages, ordered by share. Heuristic; kanji-only text is not attributed.",
+          "items": {
+            "type": "object",
+            "required": ["language", "share"],
+            "additionalProperties": false,
+            "properties": {
+              "language": {"$ref": "common.schema.json#/$defs/language"},
+              "share": {"type": "number", "minimum": 0, "maximum": 1}
+            }
+          }
+        },
+        "script_counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
+      }
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["geometry", "page_class", "text_chars", "text_objects", "invisible_text_objects", "image_objects", "path_objects", "max_image_coverage", "fonts"],
+        "additionalProperties": false,
+        "properties": {
+          "geometry": {"$ref": "common.schema.json#/$defs/page_geometry"},
+          "page_class": {"enum": ["text", "ocr_scan", "image_only", "graphics_only", "blank", "error"]},
+          "text_chars": {"type": "integer", "minimum": 0},
+          "text_objects": {"type": "integer", "minimum": 0},
+          "invisible_text_objects": {"type": "integer", "minimum": 0},
+          "image_objects": {"type": "integer", "minimum": 0},
+          "path_objects": {"type": "integer", "minimum": 0},
+          "max_image_coverage": {"type": "number", "minimum": 0},
+          "fonts": {"type": "array", "items": {"type": "string"}},
+          "error": {"type": "string"}
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["page_class_counts", "fonts", "monospace_font_candidates"],
+      "additionalProperties": false,
+      "properties": {
+        "page_class_counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "fonts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "pages"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "pages": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "monospace_font_candidates": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "issues": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/issue"}}
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/run-status.schema.json",
+  "title": "Run status contract",
+  "description": "Review v0.2 §3.1 / R-04. Four independent axes. Exit codes: 0 requested gates passed, 2 review/preview required, 3 input or conversion failure, 4 structure/content verification failure.",
+  "type": "object",
+  "required": ["schema", "schema_version", "execution", "conformance", "fidelity", "reader", "verified", "exit_code", "artifact_label"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.run-status"},
+    "schema_version": {"const": "0.2"},
+    "execution": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "common.schema.json#/$defs/execution_status"},
+        "failed_pages": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/page_index"}}
+      }
+    },
+    "conformance": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "common.schema.json#/$defs/conformance_status"},
+        "tool": {"$ref": "common.schema.json#/$defs/tool_version"},
+        "errors": {"type": "integer", "minimum": 0},
+        "warnings": {"type": "integer", "minimum": 0}
+      }
+    },
+    "fidelity": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "common.schema.json#/$defs/fidelity_status"},
+        "scope": {
+          "type": "object",
+          "required": ["pages", "golden_set_id", "golden_coverage"],
+          "additionalProperties": false,
+          "properties": {
+            "pages": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/page_index"}},
+            "golden_set_id": {"type": "string"},
+            "golden_coverage": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
+        "open_critical_issues": {"type": "integer", "minimum": 0}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"enum": ["PASS", "REVIEW_REQUIRED", "FAIL"]}}}, "then": {"required": ["scope", "open_critical_issues"]}}
+      ]
+    },
+    "reader": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "common.schema.json#/$defs/reader_status"},
+        "device": {"type": "string"},
+        "os": {"type": "string"},
+        "app": {"type": "string"},
+        "settings": {"type": "string"}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"enum": ["PASS", "FAIL"]}}}, "then": {"required": ["device", "os", "app", "settings"]}}
+      ]
+    },
+    "verified": {"type": "boolean", "description": "May be true only when execution COMPLETE, conformance PASS, fidelity PASS with zero open critical issues."},
+    "exit_code": {"enum": [0, 2, 3, 4]},
+    "artifact_label": {"enum": ["book", "preview", "none"], "description": "preview when any axis is not passing; none when nothing was produced."}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"verified": {"const": true}}},
+      "then": {
+        "properties": {
+          "execution": {"properties": {"status": {"const": "COMPLETE"}}},
+          "conformance": {"properties": {"status": {"const": "PASS"}}},
+          "fidelity": {"properties": {"status": {"const": "PASS"}, "open_critical_issues": {"const": 0}}},
+          "artifact_label": {"const": "book"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"artifact_label": {"const": "book"}}},
+      "then": {"properties": {"verified": {"const": true}}}
+    },
+    {
+      "if": {"properties": {"execution": {"properties": {"status": {"const": "FAILED"}}}}},
+      "then": {"properties": {"exit_code": {"const": 3}, "verified": {"const": false}}}
+    }
+  ]
+}

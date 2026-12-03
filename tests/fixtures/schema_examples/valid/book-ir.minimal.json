@@ -1,0 +1,81 @@
+{
+  "schema": "techbook.book-ir",
+  "schema_version": "0.2",
+  "document": {
+    "source_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+    "source_page_count": 2,
+    "title": "Synthetic Fixture Book",
+    "authors": ["Fixture Author"],
+    "languages": ["ko", "ja", "en"]
+  },
+  "pages": [
+    {"page_index": 0, "printed_page_label": "i", "mediabox": [0, 0, 595, 842], "cropbox": [0, 0, 595, 842], "rotation": 0, "canonical_width": 595, "canonical_height": 842, "user_to_canonical": [1, 0, 0, -1, 0, 842]},
+    {"page_index": 1, "printed_page_label": null, "mediabox": [0, 0, 595, 842], "cropbox": [10, 20, 585, 822], "rotation": 90, "canonical_width": 802, "canonical_height": 575, "user_to_canonical": [0, 1, 1, 0, -20, -10]}
+  ],
+  "sections": [
+    {"id": "sec-01", "level": 1, "title": "합성 장 / 合成の章", "parent_id": null, "block_ids": ["b-0001", "b-0002", "b-0003", "b-0004", "b-0005"]}
+  ],
+  "blocks": [
+    {
+      "id": "b-0001", "kind": "paragraph",
+      "source_spans": [{"page_index": 0, "bbox": [72, 700, 523, 800], "order": 0}],
+      "provenance": {"engine": "native", "engine_version": "0.0.1", "transforms": []},
+      "content": {"text": "합성 문단입니다. この段落は合成です。"},
+      "links": {"parent_section_id": "sec-01", "continues_to": "b-0002", "continuation_evidence": "no sentence-final punctuation at page end; same font/size; next block at top of next page"},
+      "qa": {"status": "NOT_EVALUATED", "checks": []}
+    },
+    {
+      "id": "b-0002", "kind": "paragraph",
+      "source_spans": [{"page_index": 1, "bbox": [40, 40, 500, 90], "order": 0}],
+      "provenance": {"engine": "native", "engine_version": "0.0.1", "transforms": []},
+      "content": {"text": "Continuation of the synthetic paragraph."},
+      "links": {"parent_section_id": "sec-01", "continues_from": "b-0001", "continuation_evidence": "see b-0001"},
+      "qa": {"status": "NOT_EVALUATED", "checks": []}
+    },
+    {
+      "id": "b-0003", "kind": "code",
+      "source_spans": [{"page_index": 0, "bbox": [88, 157, 434, 268], "order": 0}],
+      "provenance": {"engine": "native", "engine_version": "0.0.1", "transforms": ["indent_from_geometry"]},
+      "content": {
+        "language": "yaml",
+        "observed_text": "apiVersion: v1\nkind: Service ①\nmetadata:\nname: example\n",
+        "logical_text": "apiVersion: v1\nkind: Service\nmetadata:\n  name: example\n",
+        "evidence_grade": "logical_unreviewed",
+        "line_count": 4,
+        "leading_whitespace_signature": [0, 0, 0, 2],
+        "normalization_log": [
+          {"op": "callout_removed", "detail": "U+2460 at line end separated as annotation", "line": 1},
+          {"op": "indent_from_geometry", "detail": "x offset 12.0pt / 6.0pt per space", "line": 3}
+        ],
+        "annotations": [{"kind": "callout", "text": "①", "line": 1}],
+        "syntax_check": {"status": "PASS", "parser": "yaml.safe_load"}
+      },
+      "links": {"parent_section_id": "sec-01", "caption_block_id": null},
+      "qa": {"status": "REVIEW_REQUIRED", "checks": [{"rule": "code.golden_exact", "status": "NOT_EVALUATED"}, {"rule": "code.indent_reconstructed", "status": "REVIEW_REQUIRED"}]}
+    },
+    {
+      "id": "b-0004", "kind": "table",
+      "source_spans": [{"page_index": 0, "bbox": [72, 300, 523, 400], "order": 0}],
+      "provenance": {"engine": "native", "engine_version": "0.0.1", "transforms": []},
+      "content": {
+        "n_rows": 2, "n_cols": 2, "crop_asset_id": "asset-p0-table-1", "has_merged_cells": false,
+        "cells": [
+          {"row": 0, "col": 0, "text": "Key", "is_header": true},
+          {"row": 0, "col": 1, "text": "Value", "is_header": true},
+          {"row": 1, "col": 0, "text": "replicas", "header_path": ["Key"]},
+          {"row": 1, "col": 1, "text": "3", "header_path": ["Value"]}
+        ]
+      },
+      "links": {"parent_section_id": "sec-01"},
+      "qa": {"status": "PASS", "checks": [{"rule": "table.cell_count", "status": "PASS"}, {"rule": "table.merged_headers", "status": "NOT_APPLICABLE"}]}
+    },
+    {
+      "id": "b-0005", "kind": "figure",
+      "source_spans": [{"page_index": 1, "bbox": [100, 100, 400, 300], "order": 0}],
+      "provenance": {"engine": "native", "engine_version": "0.0.1", "transforms": ["render_crop"]},
+      "content": {"asset_id": "asset-p1-fig-1", "origin": "vector", "render_dpi": 200, "alt": "Synthetic box diagram", "detail_asset_ids": []},
+      "links": {"parent_section_id": "sec-01", "caption_block_id": null},
+      "qa": {"status": "NOT_EVALUATED", "checks": []}
+    }
+  ]
+}

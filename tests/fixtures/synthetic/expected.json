@@ -1,0 +1,10 @@
+{
+  "text_mixed.pdf":       {"exit_code": 0, "kind": "text",    "execution": "COMPLETE", "page_count": 3, "languages_include": ["ko", "ja", "en"], "page_labels": ["i", "1", "2"], "outline_items": 4, "outline_depth": 2, "declared_language": "ko", "monospace_include": ["Courier"], "encrypted": false},
+  "scan_like.pdf":        {"exit_code": 2, "kind": "scan",    "execution": "COMPLETE", "page_count": 2, "page_classes": ["image_only", "image_only"]},
+  "ocr_scan.pdf":         {"exit_code": 2, "kind": "scan",    "execution": "COMPLETE", "page_count": 2, "page_classes": ["ocr_scan", "ocr_scan"]},
+  "mixed.pdf":            {"exit_code": 2, "kind": "mixed",   "execution": "COMPLETE", "page_count": 4, "page_classes": ["text", "image_only", "text", "image_only"]},
+  "geometry_rotated.pdf": {"exit_code": 0, "kind": "text",    "execution": "COMPLETE", "page_count": 4, "rotations": [0, 90, 180, 270]},
+  "encrypted_owner.pdf":  {"exit_code": 0, "kind": "text",    "execution": "COMPLETE", "page_count": 3, "encrypted": true},
+  "encrypted_user.pdf":   {"exit_code": 3, "kind": "unknown", "execution": "FAILED",   "issue_rule": "input.password_required"},
+  "not_a_pdf.pdf":        {"exit_code": 3, "kind": "unknown", "execution": "FAILED",   "issue_rule": "input.unreadable"}
+}

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/common.schema.json",
+  "title": "TechBook Reflow common definitions",
+  "description": "Shared definitions. Coordinate convention follows review v0.2 R-06: zero-based page_index; canonical space is the displayed CropBox (after /Rotate) with top-left origin, x right, y down, unit = PDF point (1/72 in).",
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "page_index": {
+      "description": "Zero-based PDF page index. Never the printed page number.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "bbox": {
+      "description": "[x0, y0, x1, y1] in canonical space (points, top-left origin). x0<=x1, y0<=y1.",
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "affine": {
+      "description": "PDF-style matrix [a, b, c, d, e, f]: x' = a*x + c*y + e, y' = b*x + d*y + f. Maps PDF user space (unrotated, bottom-left origin) to canonical space.",
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 6,
+      "maxItems": 6
+    },
+    "box": {
+      "description": "Raw PDF box [left, bottom, right, top] in PDF user space.",
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "page_geometry": {
+      "type": "object",
+      "required": ["page_index", "printed_page_label", "mediabox", "cropbox", "rotation", "canonical_width", "canonical_height", "user_to_canonical"],
+      "additionalProperties": false,
+      "properties": {
+        "page_index": {"$ref": "#/$defs/page_index"},
+        "printed_page_label": {"type": ["string", "null"], "description": "PDF /PageLabels value if defined; null otherwise. Independent of page_index."},
+        "mediabox": {"$ref": "#/$defs/box"},
+        "cropbox": {"$ref": "#/$defs/box"},
+        "rotation": {"enum": [0, 90, 180, 270]},
+        "canonical_width": {"type": "number", "exclusiveMinimum": 0},
+        "canonical_height": {"type": "number", "exclusiveMinimum": 0},
+        "user_to_canonical": {"$ref": "#/$defs/affine"}
+      }
+    },
+    "source_span": {
+      "description": "One contiguous region of the source PDF that contributes to a block. A block split across pages has several spans (R-03).",
+      "type": "object",
+      "required": ["page_index", "bbox"],
+      "additionalProperties": false,
+      "properties": {
+        "page_index": {"$ref": "#/$defs/page_index"},
+        "bbox": {"$ref": "#/$defs/bbox"},
+        "order": {"type": "integer", "minimum": 0, "description": "Position of this span within the block's logical order."},
+        "clipped": {"type": "boolean", "description": "True if the region was clipped by the CropBox."}
+      }
+    },
+    "execution_status": {"enum": ["COMPLETE", "PARTIAL", "FAILED"]},
+    "conformance_status": {"enum": ["PASS", "FAIL", "NOT_RUN"]},
+    "fidelity_status": {"enum": ["PASS", "REVIEW_REQUIRED", "FAIL", "NOT_EVALUATED"]},
+    "reader_status": {"enum": ["PASS", "FAIL", "NOT_TESTED"]},
+    "block_check_status": {"enum": ["PASS", "FAIL", "REVIEW_REQUIRED", "NOT_APPLICABLE", "NOT_EVALUATED"]},
+    "severity": {"enum": ["critical", "major", "minor", "info"]},
+    "issue": {
+      "type": "object",
+      "required": ["severity", "rule", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "severity": {"$ref": "#/$defs/severity"},
+        "rule": {"type": "string", "minLength": 1},
+        "message": {"type": "string", "minLength": 1},
+        "block_id": {"type": ["string", "null"]},
+        "page_index": {"oneOf": [{"$ref": "#/$defs/page_index"}, {"type": "null"}]},
+        "bbox": {"oneOf": [{"$ref": "#/$defs/bbox"}, {"type": "null"}]},
+        "suggestion": {"type": "string"}
+      }
+    },
+    "language": {
+      "description": "BCP 47 primary tag. P0 languages: ko, ja, en.",
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]+)*$"
+    },
+    "tool_version": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "version": {"type": "string"},
+        "license": {"type": "string"}
+      }
+    }
+  }
+}

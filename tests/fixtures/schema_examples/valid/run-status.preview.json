@@ -1,0 +1,8 @@
+{
+  "schema": "techbook.run-status", "schema_version": "0.2",
+  "execution": {"status": "COMPLETE"},
+  "conformance": {"status": "NOT_RUN"},
+  "fidelity": {"status": "NOT_EVALUATED"},
+  "reader": {"status": "NOT_TESTED"},
+  "verified": false, "exit_code": 2, "artifact_label": "preview"
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "techbook.benchmark-selection", "schema_version": "0.2",
+  "corpus_id": "synthetic-example", "frozen_at": null,
+  "books": [
+    {"book_id": "SYN-A", "file_name": "text_mixed.pdf", "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+     "role": "technical", "languages": ["ko", "ja", "en"],
+     "ranges": [
+       {"split": "dev", "first_page_index": 0, "last_page_index": 1, "focus": ["code", "table"], "annotator": null},
+       {"split": "holdout", "first_page_index": 2, "last_page_index": 2, "focus": ["figure"], "annotator": null}
+     ]}
+  ]
+}

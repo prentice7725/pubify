@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/reader-test.schema.json",
+  "title": "Device reading test result (reader axis)",
+  "description": "Filled in by a person after reading an EPUB on a real device (docs/DEVICE_TEST.md). Recorded with `techbook record-reader`.",
+  "type": "object",
+  "required": ["schema", "schema_version", "epub_sha256", "device", "os", "app", "settings", "checks", "status", "tester", "tested_at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.reader-test"},
+    "schema_version": {"const": "0.2"},
+    "epub_sha256": {"$ref": "common.schema.json#/$defs/sha256", "description": "SHA256 of the tested book.epub, so a result cannot attach to another build."},
+    "device": {"type": "string", "minLength": 1},
+    "os": {"type": "string", "minLength": 1},
+    "app": {"type": "string", "minLength": 1},
+    "settings": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "e.g. 'font S, portrait, light', 'font L, portrait, dark'"},
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^R[0-9]{2}$"},
+          "status": {"enum": ["PASS", "FAIL", "NOT_APPLICABLE"]},
+          "note": {"type": "string"},
+          "page_or_location": {"type": "string"}
+        }
+      }
+    },
+    "status": {"enum": ["PASS", "FAIL"]},
+    "tester": {"type": "string", "minLength": 1},
+    "tested_at": {"type": "string"}
+  },
+  "allOf": [
+    {"if": {"properties": {"status": {"const": "PASS"}}},
+     "then": {"properties": {"checks": {"items": {"properties": {"status": {"enum": ["PASS", "NOT_APPLICABLE"]}}}}}}}
+  ]
+}

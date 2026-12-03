@@ -1,0 +1,8 @@
+{
+  "schema": "techbook.run-status", "schema_version": "0.2",
+  "execution": {"status": "COMPLETE"},
+  "conformance": {"status": "PASS", "tool": {"name": "epubcheck", "version": "5.x"}, "errors": 0, "warnings": 1},
+  "fidelity": {"status": "PASS", "scope": {"pages": [0, 1], "golden_set_id": "synthetic-v1", "golden_coverage": 1.0}, "open_critical_issues": 0},
+  "reader": {"status": "PASS", "device": "iPhone (synthetic example)", "os": "iOS", "app": "Apple Books", "settings": "font M, portrait, light"},
+  "verified": true, "exit_code": 0, "artifact_label": "book"
+}

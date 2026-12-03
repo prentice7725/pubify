@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/style-profile.schema.json",
+  "title": "EPUB style profile",
+  "description": "FR-022. How the EPUB shows images, code and body text. Settings left out come from the built-in base profile. Presentation only: the extracted content does not change.",
+  "type": "object",
+  "required": ["schema", "schema_version"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.style-profile"},
+    "schema_version": {"const": "0.1"},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,40}$"},
+    "base": {"enum": ["default", "compact"]},
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dpi": {"type": "integer", "minimum": 72, "maximum": 400, "description": "Resolution of figure, table and code crops."},
+        "jpeg_quality": {"type": "integer", "minimum": 40, "maximum": 95, "description": "JPEG quality of photos and the cover."},
+        "max_photo_side": {"type": "integer", "minimum": 400, "maximum": 4000, "description": "Longest side of a photo in pixels."}
+      }
+    },
+    "code": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wrap": {"type": "boolean", "description": "true: long lines wrap; false: they scroll sideways."},
+        "font_size_em": {"type": "number", "minimum": 0.6, "maximum": 1.2}
+      }
+    },
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font_size_em": {"type": ["number", "null"], "minimum": 0.7, "maximum": 1.6, "description": "null leaves the reader's default size."},
+        "line_height": {"type": "number", "minimum": 1.0, "maximum": 2.4},
+        "paragraph_spacing_em": {"type": "number", "minimum": 0, "maximum": 2}
+      }
+    }
+  }
+}

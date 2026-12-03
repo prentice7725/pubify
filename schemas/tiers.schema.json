@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/tiers.schema.json",
+  "title": "Book tiers declared by a person",
+  "description": "techbook-tiers.json beside the PDFs (ADR-027): PDF file name -> tier. 1 IT, 2 general, 3 keep as PDF (not converted unless --force). A tier here overrides the suggestion; --tier overrides both.",
+  "type": "object",
+  "required": ["schema", "schema_version", "books"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.tiers"},
+    "schema_version": {"const": "0.1"},
+    "books": {"type": "object", "additionalProperties": {"enum": [1, 2, 3]}}
+  }
+}

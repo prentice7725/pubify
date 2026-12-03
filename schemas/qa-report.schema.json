@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/qa-report.schema.json",
+  "title": "QA report written by `techbook convert`",
+  "description": "REQUIREMENTS §6. Status axes are in run-status.json; this file holds the evidence behind them.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "input",
+    "writer",
+    "pages",
+    "counts",
+    "epubcheck",
+    "roundtrip",
+    "review_required",
+    "overrides_applied",
+    "issues"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "techbook.qa-report"
+    },
+    "schema_version": {
+      "const": "0.2"
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "file_name",
+        "sha256",
+        "unchanged"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file_name": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "unchanged": {
+          "type": "boolean"
+        }
+      }
+    },
+    "writer": {
+      "enum": [
+        "direct",
+        "pandoc"
+      ]
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/page_index"
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "epubcheck": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "common.schema.json#/$defs/conformance_status"
+        },
+        "errors": {
+          "type": "integer"
+        },
+        "warnings": {
+          "type": "integer"
+        },
+        "fatal": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "messages": {
+          "type": "array"
+        }
+      }
+    },
+    "roundtrip": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        }
+      }
+    },
+    "review_required": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Block ids a human should check."
+    },
+    "overrides_applied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "override_id",
+          "block_id",
+          "action",
+          "before"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "override_id": {
+            "type": "string"
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "before": {
+            "type": "object",
+            "description": "Engine value replaced by the override (ledger)."
+          }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/issue"
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "description": "Source coverage (M1): requested pages, pages in IR, missing pages, unassigned text, scan-like pages."
+    },
+    "sections": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "spine_documents": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cleanup": {
+      "type": "object",
+      "description": "Figure fragments merged, labels absorbed into figures, running headers/footers marked (F-21).",
+      "properties": {
+        "figures_merged": {"type": "integer", "minimum": 0},
+        "labels_absorbed": {"type": "integer", "minimum": 0},
+        "code_in_figures": {"type": "integer", "minimum": 0},
+        "code_frames_dropped": {"type": "integer", "minimum": 0},
+        "joined_across_pages": {"type": "integer", "minimum": 0},
+        "footnotes_joined_across_pages": {"type": "integer", "minimum": 0},
+        "captions_across_pages": {"type": "integer", "minimum": 0},
+        "figure_side_parts": {"type": "integer", "minimum": 0},
+        "icon_marks": {"type": "integer", "minimum": 0},
+        "garbled_text_as_image": {"type": "integer", "minimum": 0},
+        "garbled_alt_cleaned": {"type": "integer", "minimum": 0},
+        "footnote_refs_linked": {"type": "integer", "minimum": 0},
+        "break_hyphens_dropped": {"type": "integer", "minimum": 0},
+        "break_hyphens_kept": {"type": "integer", "minimum": 0},
+        "footnote_refs_unmatched": {"type": "integer", "minimum": 0},
+        "footnotes_found_by_reference": {"type": "integer", "minimum": 0},
+        "chars_mapped": {"type": "integer", "minimum": 0},
+        "running_furniture": {"type": "integer", "minimum": 0}, "diagrams_assembled": {"type": "integer", "minimum": 0}
+      }
+    },
+    "front_matter": {
+      "type": "object",
+      "description": "Cover page and printed TOC handling (F-20).",
+      "properties": {
+        "cover_page": {"type": ["integer", "null"]},
+        "toc_pages": {"type": "array", "items": {"type": "integer"}},
+        "toc_entries": {"type": "integer", "minimum": 0},
+        "toc_entries_linked": {"type": "integer", "minimum": 0}
+      }
+    },
+    "tables_hybrid": {
+      "type": "object",
+      "description": "Table hybrid (O-11) statistics."
+    },
+    "fidelity": {
+      "type": "object",
+      "description": "Golden fidelity details behind the fidelity axis."
+    },
+    "timings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "cache": {
+      "type": "object",
+      "properties": {
+        "hits": {
+          "type": "integer"
+        },
+        "misses": {
+          "type": "integer"
+        }
+      }
+    },
+    "config_hash": {
+      "type": "string"
+    },
+    "profile": {
+      "description": "FR-022: the style profile asked for (absent: the default profile).",
+      "type": "object",
+      "required": ["name", "sha256"],
+      "additionalProperties": false,
+      "properties": {"name": {"type": "string"}, "sha256": {"$ref": "common.schema.json#/$defs/sha256"}}
+    },
+    "preservation": {
+      "description": "ADR-029: review hints from comparing the IR with the source PDF page by page (never failures).",
+      "type": "object",
+      "required": ["checked", "counts", "pages", "findings", "findings_total"],
+      "additionalProperties": false,
+      "properties": {
+        "checked": {"const": true},
+        "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "pages": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/page_index"}},
+        "findings_total": {"type": "integer", "minimum": 0},
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "page_index", "message"],
+            "additionalProperties": false,
+            "properties": {
+              "rule": {"enum": ["preserve.text_missing", "preserve.graphic_uncovered", "preserve.running_header", "preserve.heading_repeats_title", "preserve.link_target"]},
+              "page_index": {"$ref": "common.schema.json#/$defs/page_index"},
+              "message": {"type": "string"},
+              "count": {"type": "integer", "minimum": 0},
+              "block_id": {"type": "string"},
+              "bbox": {"$ref": "common.schema.json#/$defs/bbox"}
+            }
+          }
+        }
+      }
+    },
+    "tier": {"$ref": "kept-pdf.schema.json#/$defs/tier", "description": "ADR-027: the book's tier and how it was decided."},
+    "restyled": {
+      "description": "FR-022: set when the EPUB was rebuilt from the stored IR without extracting again.",
+      "type": "object",
+      "required": ["from_config_hash"],
+      "additionalProperties": false,
+      "properties": {"from_config_hash": {"type": "string"}}
+    }
+  }
+}

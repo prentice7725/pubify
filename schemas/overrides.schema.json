@@ -19,9 +19,9 @@
         "properties": {
           "id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
           "block_id": {"type": "string"},
-          "action": {"enum": ["replace_code", "replace_text", "set_kind", "drop", "merge_next", "split", "reparse_page", "set_region"],
-                     "description": "merge_next joins the block with the next one in reading order; split cuts its text at the character position 'at' (the second part gets the id '<block_id>s1'); reparse_page replaces the blocks of 'page_index' with those of 'engine' (applied before cleanup, ids 'p<page>-r<n>'); set_region replaces the blocks of 'page_index' lying mostly inside 'bbox' with one block of 'region_kind' (id 'p<page>-<override id>')."},
-          "logical_text": {"type": "string"},
+          "action": {"enum": ["replace_code", "replace_text", "set_kind", "drop", "merge_next", "split", "reparse_page", "set_region", "reorder"],
+                     "description": "merge_next joins the block with the next one in reading order; split cuts its text at the character position 'at' (the second part gets the id '<block_id>s1'); reparse_page replaces the blocks of 'page_index' with those of 'engine' (applied before cleanup, ids 'p<page>-r<n>'); set_region replaces the blocks of 'page_index' lying mostly inside 'bbox' with one block of 'region_kind' (id 'p<page>-<override id>'); reorder puts 'block_ids', all on one page, into the reading-order places they hold, in the order given (other blocks keep their places)."},
+          "logical_text": {"type": "string"}, "grade": {"enum": ["logical_reviewed", "logical_unreviewed"], "description": "replace_code: the evidence grade the block gets. logical_reviewed (the default) when a person compared the text with the page; logical_unreviewed when a reviewer model corrected characters read by OCR (ADR-099)."},
           "text": {"type": "string"},
           "kind": {"enum": ["heading", "paragraph", "list", "code", "caption", "footnote", "page_artifact"]},
           "at": {"type": "integer", "minimum": 1},
@@ -29,6 +29,14 @@
           "engine": {"enum": ["docling"]},
           "bbox": {"$ref": "common.schema.json#/$defs/bbox", "description": "set_region: the rectangle in canonical page points (top-left origin)."},
           "region_kind": {"enum": ["figure", "table", "code"]},
+          "block_ids": {"type": "array", "items": {"type": "string"}, "minItems": 2, "uniqueItems": true},
+          "target": {
+            "description": "ADR-075: the block the correction was written for (its kind and the SHA-256 of its text). When the block with 'block_id' does not match, the correction is not applied and is listed in the QA report's overrides_held.",
+            "type": "object",
+            "required": ["kind", "sha256"],
+            "additionalProperties": false,
+            "properties": {"kind": {"type": "string"}, "sha256": {"$ref": "common.schema.json#/$defs/sha256"}}
+          },
           "reason": {"type": "string", "minLength": 1},
           "author": {"type": "string", "minLength": 1}
         },
@@ -39,7 +47,8 @@
           {"if": {"properties": {"action": {"enum": ["drop", "merge_next"]}}}, "then": {"required": ["block_id"]}},
           {"if": {"properties": {"action": {"const": "split"}}}, "then": {"required": ["block_id", "at"]}},
           {"if": {"properties": {"action": {"const": "reparse_page"}}}, "then": {"required": ["page_index", "engine"]}},
-          {"if": {"properties": {"action": {"const": "set_region"}}}, "then": {"required": ["page_index", "bbox", "region_kind"]}}
+          {"if": {"properties": {"action": {"const": "set_region"}}}, "then": {"required": ["page_index", "bbox", "region_kind"]}},
+          {"if": {"properties": {"action": {"const": "reorder"}}}, "then": {"required": ["block_ids"]}}
         ]
       }
     }

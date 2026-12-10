@@ -31,9 +31,8 @@ _BIN = "Scripts" if os.name == "nt" else "bin"
 
 @lru_cache(maxsize=1)
 def config() -> dict:
-    path = Path(os.environ.get("TECHBOOK_CONFIG", Path.home() / ".techbook" / "config.json"))
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(config_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -92,6 +91,11 @@ def playwright_python() -> Path | None:
     return _setting("TECHBOOK_PLAYWRIGHT_PY", "playwright_python") or _in_engines(f"venv-playwright/{_BIN}/python{_EXE}")
 
 
+def claude() -> Path | None:
+    """The Claude Code command line program, which runs the reviewer model (ADR-084)."""
+    return _setting("TECHBOOK_CLAUDE", "claude") or _on_path("claude")
+
+
 def docling_models() -> Path:
     value = os.environ.get("DOCLING_ARTIFACTS_PATH") or config().get("docling_models")
     return Path(value) if value else Path.home() / ".cache" / "docling" / "models"
@@ -99,3 +103,39 @@ def docling_models() -> Path:
 
 def is_file(path: Path | None) -> bool:
     return path is not None and path.is_file()
+
+
+def _java_path() -> Path | None:
+    found = _setting("TECHBOOK_JAVA", "java")
+    return found if found and found.is_file() else _on_path(str(found) if found else "java")
+
+
+def report() -> list[dict]:
+    """Each optional tool: found or not, where, and what is missing without it
+    (``techbook doctor``)."""
+    jar, launcher, java_exe = epubcheck_jar(), epubcheck_command(), _java_path()
+    if is_file(jar) and java_exe is not None:
+        epub = {"found": True, "path": f"{jar} (Java: {java_exe})"}
+    elif launcher is not None and (launcher.is_file() or _on_path(str(launcher))):
+        epub = {"found": True, "path": str(launcher)}
+    elif is_file(jar):
+        epub = {"found": False, "path": str(jar), "problem": "the jar is there but Java is not (set TECHBOOK_JAVA or install a JRE)"}
+    else:
+        epub = {"found": False}
+    epub.update(tool="EPUBCheck", without="the EPUB conformance check is reported as NOT_RUN",
+                install="https://github.com/w3c/epubcheck/releases (needs Java), or `brew install epubcheck` / `apt install epubcheck`")
+    out = [epub]
+    for name, path, without, install in (
+        ("Docling", docling(), "tables come from the native engine only (--tables hybrid falls back)",
+         "pip install docling, in its own environment; then set TECHBOOK_DOCLING"),
+        ("Pandoc", pandoc(), "only `--writer pandoc` needs it; the default writer does not",
+         "https://pandoc.org/installing.html"),
+        ("Claude Code", claude(), "the converter app cannot start a model review (the plugin still can)",
+         "https://claude.com/claude-code; or set TECHBOOK_CLAUDE"),
+    ):
+        out.append({"tool": name, "found": is_file(path), "path": str(path) if path else None, "without": without, "install": install})
+    return out
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("TECHBOOK_CONFIG", Path.home() / ".techbook" / "config.json"))

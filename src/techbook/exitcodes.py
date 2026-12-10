@@ -1,4 +1,4 @@
-"""Exit-code contract (review v0.2 §3.1)."""
+"""Exit-code contract (review v0.2 §3.1). The CLI turns REVIEW into OK unless --strict (ADR-058)."""
 
 OK = 0  # requested gates passed
 REVIEW = 2  # report produced, review or preview required

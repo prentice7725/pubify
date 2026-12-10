@@ -17,6 +17,8 @@ from __future__ import annotations
 import html
 import io
 import re
+import unicodedata
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,6 +56,51 @@ def _esc(s: str) -> str:
     return html.escape(s, quote=True)
 
 
+# Text in another language than the book's (ADR-087). A reader picks the typeface, the
+# line breaking and the voice of a screen reader from the language: without a mark the
+# Han characters of a Japanese phrase in a Korean book are drawn in the Korean face
+# beside kana in a Japanese one, and the phrase is read out as Korean.
+_BOOK_LANG: ContextVar[str | None] = ContextVar("techbook_book_lang", default=None)
+# kana letters tell Japanese; the middle dot and the long mark of the kana block are also
+# a bullet and a dash in Korean books, so they only go along inside a run
+# Han characters of the rare extension block beside kana are a font whose glyphs map to
+# the wrong characters (one book of the 31), not Japanese: they end a run
+_KANA, _HAN, _JA_SIGNS = "ぁ-ゖァ-ヺㇰ-ㇿｦ-ﾟ", "一-鿿々〆", "、。「」『』・ー〜…！？"
+_CYR = "Ѐ-ӿ"
+_JA_ANY = f"[{_KANA}{_HAN}{_JA_SIGNS} ]"
+_FOREIGN = re.compile(
+    # Japanese: kana, with the Han characters and signs set with them (Han alone is Hanja in a Korean book)
+    f"(?P<ja>[{_KANA}{_HAN}「『](?:{_JA_ANY}*[{_KANA}{_HAN}{_JA_SIGNS}])?)"
+    "|(?P<ko>[가-힣](?:[가-힣 ]*[가-힣])?)"
+    f"|(?P<cyr>[{_CYR}](?:[{_CYR} ,.’'-]*[{_CYR}])?)")
+_HAS_KANA = re.compile(f"[{_KANA}]")
+_UKRAINIAN, _RUSSIAN = re.compile("[іїєґІЇЄҐ]"), re.compile("[ыэъёЫЭЪЁ]")
+
+
+def _marked(s: str) -> str:
+    """Escaped text, with a run in another language than the book's in a ``span`` that
+    names the language: Japanese (told by its kana), Korean, and Cyrillic text (Ukrainian
+    or Russian by their own letters, else only the script). Latin text is not marked:
+    which language it is cannot be told from the letters."""
+    book = _BOOK_LANG.get()
+    if not book or not s:
+        return _esc(s)
+    out, at = [], 0
+    for m in _FOREIGN.finditer(s):
+        lang, run = m.lastgroup, m.group()
+        if len(run) < 2 or (lang == "ja" and not _HAS_KANA.search(run)):
+            continue  # one letter is a sign as often as a word ("о" for a bullet), and gets its glyph anyway
+        if lang == "cyr":
+            lang = "uk" if _UKRAINIAN.search(run) else "ru" if _RUSSIAN.search(run) else "und-Cyrl"
+        if lang == book:
+            continue
+        out.append(_esc(s[at:m.start()]))
+        out.append(f'<span lang="{lang}" xml:lang="{lang}">{_esc(m.group())}</span>')
+        at = m.end()
+    out.append(_esc(s[at:]))
+    return "".join(out)
+
+
 def _with_refs(text: str, refs: list[dict] | None, shift: int = 0) -> str:
     """Escaped text with its footnote references as links (``note_refs``, offsets into
     the block text; ``shift`` characters were cut from its start). The number stays the
@@ -63,12 +110,25 @@ def _with_refs(text: str, refs: list[dict] | None, shift: int = 0) -> str:
         a, e = r["offset"] - shift, r["offset"] - shift + r["length"]
         if a < at or e > len(text) or a < 0:
             continue
-        out.append(_esc(text[at:a]))
+        out.append(_marked(text[at:a]))
+        if "kind" in r:  # an exponent or an index (ADR-085)
+            out.append(f'<{r["kind"]}>{_esc(text[a:e])}</{r["kind"]}>')
+            at = e
+            continue
+        if "id" not in r:  # a reference to a chapter or a numbered section (ADR-083)
+            out.append(f'<a class="xref" href="#{_xml_id(r["target_block_id"])}">{_marked(text[a:e])}</a>')
+            at = e
+            continue
         out.append(f'<a epub:type="noteref" role="doc-noteref" class="noteref" id="{r["id"]}" '
                    f'href="#{_xml_id(r["target_block_id"])}">{_esc(text[a:e])}</a>')
         at = e
-    out.append(_esc(text[at:]))
+    out.append(_marked(text[at:]))
     return "".join(out)
+
+
+def _refs(c: dict) -> list[dict]:
+    """The links in a block's text: footnote references and references to a chapter or section."""
+    return (c.get("note_refs") or []) + (c.get("xrefs") or []) + (c.get("scripts") or [])
 
 
 def _footnote(c: dict, bid: str, src: str) -> str:
@@ -79,11 +139,11 @@ def _footnote(c: dict, bid: str, src: str) -> str:
     text = c["text"]
     m = footnote_label(text) if c.get("note_ref_id") else None
     if m is None:
-        return f'<p class="footnote" id="{bid}" {src}>{_esc(text)}</p>'
+        return f'<p class="footnote" id="{bid}" {src}>{_with_refs(text, (c.get("xrefs") or []) + (c.get("scripts") or []))}</p>'
     a, e = m.start(1), m.end(1)
     back = f'<a class="note-back" role="doc-backlink" href="#{c["note_ref_id"]}">{_esc(text[a:e])}</a>'
     return (f'<aside epub:type="footnote" role="doc-footnote" class="footnote" id="{bid}" {src}>'
-            f'<p>{_esc(text[:a])}{back}{_esc(text[e:])}</p></aside>')
+            f'<p>{_marked(text[:a])}{back}{_with_refs(text[e:], (c.get("xrefs") or []) + (c.get("scripts") or []), e)}</p></aside>')
 
 
 def _xml_id(block_id: str) -> str:
@@ -143,14 +203,24 @@ class _Cropper:
 
 def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, blocks: list[dict] | None = None,
            emitted_pages: set[int] | None = None, cropper: "_Cropper | None" = None,
-           heading_levels: dict[str, int] | None = None) -> Rendered:
+           heading_levels: dict[str, int] | None = None, lang: str | None = None) -> Rendered:
     """Render IR blocks (in reading order) to an XHTML body fragment plus assets.
+    With ``lang`` (the book's language) text in another language is marked (``_marked``).
 
     ``blocks`` limits rendering to one spine document; ``emitted_pages`` is shared
     across documents so each source page gets exactly one pagebreak marker;
     ``cropper`` can be shared so page renders are reused; ``heading_levels`` maps heading
     block ids to their h1-h6 level (``structure.heading_levels``, default h2).
     """
+    token = _BOOK_LANG.set(lang)
+    try:
+        return _render(ir, pdf_path, page_offset, blocks, emitted_pages, cropper, heading_levels)
+    finally:
+        _BOOK_LANG.reset(token)  # a later call without a language marks nothing
+
+
+def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks: list[dict] | None,
+            emitted_pages: set[int] | None, cropper: "_Cropper | None", heading_levels: dict[str, int] | None) -> Rendered:
     all_blocks = ir["blocks"]
     blocks = all_blocks if blocks is None else blocks
     by_id = {b["id"]: b for b in all_blocks}
@@ -205,14 +275,14 @@ def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, 
             src = f'data-source-page="{span["page_index"]}"'
             if kind == "heading":
                 h = (heading_levels or {}).get(b["id"], 2)
-                parts.append(f'<h{h} id="{bid}" {src}>{_with_refs(c["text"], c.get("note_refs"))}</h{h}>')
+                parts.append(f'<h{h} id="{bid}" {src}>{_with_refs(c["text"], _refs(c))}</h{h}>')
                 out.toc.append((bid, c["text"]))
             elif kind == "list" and "toc" in c:
                 if not in_list:
                     parts.append('<ul class="printed-toc">')
                     in_list, in_list_cls = True, list_cls
                 t = c["toc"]
-                text = _esc(c["text"])
+                text = _marked(c["text"])
                 # resolved to "<doc>#page-N" (or unlinked) by the caller, which knows the spine
                 inner = f'<a href="#page-{t["target_page"]}">{text}</a>' if t.get("target_page") is not None else text
                 label = f' <span class="toc-page">{_esc(t["label"])}</span>' if t.get("label") else ""
@@ -223,13 +293,14 @@ def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, 
                     in_list, in_list_cls = True, list_cls
                 text = c["text"].lstrip("・•●○◆◇■□▪‣-– ￭∙·")
                 numbered = ' class="numbered"' if _NUMBERED_ITEM.match(text) else ""
-                parts.append(f'<li id="{bid}"{numbered} {src}>{_with_refs(text, c.get("note_refs"), len(c["text"]) - len(text))}</li>')
+                parts.append(f'<li id="{bid}"{numbered} {src}>{_with_refs(text, _refs(c), len(c["text"]) - len(text))}</li>')
             elif kind == "code":
                 cap = captions_for.get(b["id"])
                 if cap:
-                    parts.append(f'<p class="code-caption" id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], cap["content"].get("note_refs"))}</p>')
+                    parts.append(f'<p class="code-caption" id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</p>')
                 hl = {a["line"] for a in c.get("annotations", []) if a["kind"] == "highlight"}
-                parts.append(f'<pre class="code" id="{bid}" {src}><code>{code_lines_html(c["logical_text"], hl)}</code></pre>')
+                cls = "code long" if code_rows(c["logical_text"]) > LONG_CODE_ROWS else "code"
+                parts.append(f'<pre class="{cls}" id="{bid}" {src}><code>{code_lines_html(c["logical_text"], hl)}</code></pre>')
                 callouts = [a for a in c.get("annotations", []) if a["kind"] == "callout"]
                 if callouts:
                     parts.append('<ol class="callouts">' + "".join(f"<li>{_esc(a['text'])} (line {a['line'] + 1})</li>" for a in callouts) + "</ol>")
@@ -246,7 +317,7 @@ def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, 
                     if text_in_image:
                         out.review_blocks.append(b["id"])
                     alt = c.get("alt") or (cap["content"]["text"] if cap else "figure")
-                    figcap = (f'<figcaption id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], cap["content"].get("note_refs"))}</figcaption>'
+                    figcap = (f'<figcaption id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</figcaption>'
                               if cap else "")
                     cls = ' class="text-in-image"' if text_in_image else ""
                     if "cover_page" in b["provenance"]["transforms"]:
@@ -259,7 +330,7 @@ def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, 
                 parts.append(_footnote(c, bid, src))
             else:
                 cls = ' class="indent"' if kind == "paragraph" and c.get("level") else ""
-                parts.append(f'<p id="{bid}"{cls} {src}>{_with_refs(c.get("text", ""), c.get("note_refs"))}</p>')
+                parts.append(f'<p id="{bid}"{cls} {src}>{_with_refs(c.get("text", ""), _refs(c))}</p>')
         if in_list:
             parts.append("</ul>")
     finally:
@@ -271,6 +342,20 @@ def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, 
 
 
 MAX_INDENT_CLASS = 40
+# A listing of more rows than this may be cut between pages (ADR-096): kept whole it
+# leaves the rest of a page empty and is cut all the same once it is taller than a screen.
+LONG_CODE_ROWS = 20
+PHONE_CODE_COLUMNS = 40  # cells of a code row on a phone at the book's own text size
+
+
+def code_rows(text: str) -> int:
+    """The rows a listing takes on a phone: a line longer than the screen is wrapped, a
+    Hangul or CJK character takes two cells."""
+    rows = 0
+    for line in text.rstrip("\n").split("\n"):
+        cells = sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in line)
+        rows += max(1, -(-cells // PHONE_CODE_COLUMNS))
+    return rows
 
 
 def code_lines_html(text: str, highlight: set[int] | None = None) -> str:
@@ -305,9 +390,9 @@ def _table(b: dict, bid: str, src: str, cap: dict | None) -> str:
             tag = "th" if cell.get("is_header") else "td"
             span = "".join(f' {k}="{cell[k]}"' for k in ("rowspan", "colspan") if cell.get(k, 1) > 1)
             scope = ' scope="col"' if tag == "th" else ""
-            cells.append(f"<{tag}{span}{scope}>{_esc(cell['text'])}</{tag}>")
+            cells.append(f"<{tag}{span}{scope}>{_marked(cell['text'])}</{tag}>")
         rows.append("<tr>" + "".join(cells) + "</tr>")
-    caption = f'<caption id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], cap["content"].get("note_refs"))}</caption>' if cap else ""
+    caption = f'<caption id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</caption>' if cap else ""
     table = f'<table id="{bid}" {src}>{caption}' + "".join(rows) + "</table>"
     if c["n_cols"] < WIDE_TABLE_COLUMNS:
         return table
@@ -319,7 +404,7 @@ def _table(b: dict, bid: str, src: str, cap: dict | None) -> str:
     for r in sorted(grid):
         if r == first:
             continue
-        items = "".join(f"<dt>{_esc(names.get(x['col']) or str(x['col'] + 1))}</dt><dd>{_esc(x['text'])}</dd>"
+        items = "".join(f"<dt>{_esc(names.get(x['col']) or str(x['col'] + 1))}</dt><dd>{_marked(x['text'])}</dd>"
                         for x in sorted(grid[r], key=lambda x: x["col"]))
         cards.append(f'<dl class="row-card">{items}</dl>')
     return f'<div class="table-scroll">{table}</div><div class="row-cards">{"".join(cards)}</div>'

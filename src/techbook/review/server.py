@@ -30,7 +30,9 @@ from pathlib import Path
 import pypdfium2 as pdfium
 
 from techbook import schemas
+from techbook.convert import block_target
 from techbook.preflight import sha256_file
+from techbook.review import busy
 from techbook.review.page import PAGE_HTML
 
 MAX_BODY = 1 << 20
@@ -39,17 +41,23 @@ _DELETE = re.compile(r"^/api/overrides/([A-Za-z0-9_.-]{1,64})/delete$")
 EDIT_ACTIONS = {"replace_code", "replace_text", "set_kind", "drop", "merge_next", "split", "reparse_page", "set_region"}
 
 
+REBUILD = "rebuild from the review page"
+
+
 class ReviewError(Exception):
     pass
 
 
 class ReviewApp:
     """State of one review session: the book folder, its source PDF and the overrides file
-    beside the folder (``<book folder>.overrides.json``, which a rebuild does not replace)."""
+    beside the folder (``<book folder>.overrides.json``, which a rebuild does not replace).
+    A rebuild asks for what the book was built with (its pages, table mode, tier, title,
+    authors and profile, ADR-074); ``tables`` and ``convert_opts`` replace those."""
 
-    def __init__(self, book_dir: Path, pdf: Path, cache_dir: Path | None = None, tables: str = "hybrid",
-                 author: str = "reviewer", convert_opts: dict | None = None):
+    def __init__(self, book_dir: Path, pdf: Path, cache_dir: Path | None = None, tables: str | None = None,
+                 author: str = "reviewer", convert_opts: dict | None = None, title: str | None = None):
         self.book_dir, self.pdf = Path(book_dir), Path(pdf)
+        self.title = title or self.book_dir.name
         content = self.book_dir / "content.json"
         if not content.exists():
             raise ReviewError(f"{self.book_dir} has no content.json; convert the book first")
@@ -74,12 +82,34 @@ class ReviewApp:
             text = c.get("text") if "text" in c else c.get("logical_text") if "logical_text" in c else c.get("alt", "")
             if b["kind"] == "table":
                 text = " | ".join(cell["text"] for cell in c.get("cells", [])[:40])
+            # the editor saves the text it was given, so an editable block is sent whole;
+            # what cannot be edited is only a preview
+            editable = "text" in c or "logical_text" in c
             blocks.append({"id": b["id"], "kind": b["kind"], "spans": [{"page": s["page_index"], "bbox": s["bbox"]} for s in b["source_spans"]],
-                           "text": (text or "")[:4000], "editable": "text" in c or "logical_text" in c,
+                           "text": (text or "") if editable else (text or "")[:4000], "editable": editable,
                            "review": b["qa"]["status"] == "REVIEW_REQUIRED"})
         pages = [{"index": p["page_index"], "width": p["canonical_width"], "height": p["canonical_height"]} for p in ir["pages"]]
-        return {"title": self.book_dir.name, "pages": pages, "blocks": blocks, "overrides": self._overrides()["overrides"],
-                "status": self.status, "flags": self._flags()}
+        return {"title": self.title, "pages": pages, "blocks": blocks, "overrides": self._overrides()["overrides"],
+                "status": self.status, "flags": self._flags(), "held": self._held(), "unresolved": self._unresolved()}
+
+    def _unresolved(self) -> list[dict]:
+        """What the model review saw and could not correct (``model-review.json``, ADR-079):
+        page, block and the problem in its words, for a person to look at."""
+        try:
+            found = json.loads((self.book_dir / "model-review.json").read_text(encoding="utf-8")).get("unresolved")
+        except (OSError, ValueError, AttributeError):
+            return []
+        out = []
+        for u in found if isinstance(found, list) else []:
+            if isinstance(u, dict) and isinstance(u.get("page_index"), int) and not isinstance(u["page_index"], bool):
+                out.append({"page": u["page_index"], "block_id": u["block_id"] if isinstance(u.get("block_id"), str) else None,
+                            "problem": str(u.get("problem") or "")[:1000]})
+        return out
+
+    def _held(self) -> list[dict]:
+        """Corrections the last build set aside: their block changed or is gone (ADR-075)."""
+        qa = self.book_dir / "qa-report.json"
+        return json.loads(qa.read_text(encoding="utf-8")).get("overrides_held", []) if qa.exists() else []
 
     def _flags(self) -> list[dict]:
         """Preservation findings of the last build (ADR-029), for the flagged-pages list."""
@@ -143,7 +173,14 @@ class ReviewApp:
                     and 0 <= box[0] < box[2] <= page["width"] + 1 and 0 <= box[1] < box[3] <= page["height"] + 1):
                 raise ReviewError(f"the region {box} is not a rectangle on page {entry.get('page_index')}")
             entry["bbox"] = [round(float(v), 2) for v in box]
+        if entry.get("block_id"):
+            # what the block is now, so a later build applies this only to the same block (ADR-075)
+            ir = json.loads((self.book_dir / "content.json").read_text(encoding="utf-8"))["ir"]
+            block = next((b for b in ir["blocks"] if b["id"] == entry["block_id"]), None)
+            if block is not None:
+                entry["target"] = block_target(block)
         with self.lock:
+            self._free()
             doc = self._overrides()
             # a page re-run with another engine replaces all its blocks: corrections to
             # those blocks and the re-run cannot both apply
@@ -167,8 +204,16 @@ class ReviewApp:
             self._save(doc)
         return entry
 
+    def _free(self) -> None:
+        """A model review reads the corrections, rebuilds for minutes and writes them back
+        (or puts back what it found): one saved here meanwhile would be lost."""
+        by = busy.holder(self.book_dir)
+        if by is not None and by != REBUILD:
+            raise ReviewError(f"this book is in use ({by}); corrections can be changed when that is done")
+
     def remove_override(self, override_id: str) -> None:
         with self.lock:
+            self._free()
             doc = self._overrides()
             kept = [ov for ov in doc["overrides"] if ov["id"] != override_id]
             if len(kept) == len(doc["overrides"]):
@@ -184,12 +229,16 @@ class ReviewApp:
             self.status = {"state": "running", "exit_code": None, "message": ""}
 
         def work():
-            from techbook.convert import OverrideError, convert
+            from techbook.convert import OverrideError, convert, rebuild_options
 
             try:
-                code = convert(self.pdf, self.book_dir, overrides=self.overrides_path if self.overrides_path.exists() else None,
-                               cache_dir=self.cache_dir, tables=self.tables, **self.convert_opts)
+                with busy.hold(self.book_dir, REBUILD):  # a model review does not start on a book that is being rebuilt
+                    opts = {**rebuild_options(self.book_dir), **({"tables": self.tables} if self.tables else {}), **self.convert_opts}
+                    code = convert(self.pdf, self.book_dir, overrides=self.overrides_path if self.overrides_path.exists() else None,
+                                   cache_dir=self.cache_dir, **opts)
                 self.status = {"state": "done", "exit_code": code, "message": ""}
+            except busy.Busy as exc:
+                self.status = {"state": "failed", "exit_code": None, "message": str(exc)}
             except OverrideError as exc:
                 self.status = {"state": "failed", "exit_code": None, "message": str(exc)}
             except Exception as exc:  # noqa: BLE001 - report to the page, keep serving
@@ -232,7 +281,7 @@ def _handler(app: ReviewApp, port_ref: list[int]):
             path = self.path.split("?", 1)[0]
             try:
                 if path == "/":
-                    page = PAGE_HTML.replace("__TOKEN__", app.token).replace("__TITLE__", html.escape(app.book_dir.name))
+                    page = PAGE_HTML.replace("__TOKEN__", app.token).replace("__TITLE__", html.escape(app.title))
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
                 if path == "/api/book":
                     return self._json(200, app.book())

@@ -37,8 +37,9 @@ import pypdfium2 as pdfium
 
 from techbook import __version__, exitcodes, schemas
 from techbook.cache import StageCache, code_version
-from techbook import cleanup, externals, figures, frontmatter, notes, regions, tiers
+from techbook import cleanup, externals, figures, frontmatter, notes, regions, scripts, tiers, xrefs
 from techbook.engines import hybrid
+from techbook.engines import ocr as ocr_engine
 from techbook.engines import native as native_engine
 from techbook.preflight import inspect_pdf, sha256_file
 from techbook.publish.epub import SpineDoc, identifier, write_direct, write_pandoc
@@ -52,6 +53,7 @@ from techbook.structure import build_sections, documents, heading_levels
 
 DEFAULT_PANDOC = externals.pandoc()  # only for --writer pandoc
 NATIVE_VERSION = code_version(Path(native_engine.__file__))
+OCR_VERSION = code_version(Path(ocr_engine.__file__))
 
 
 class OverrideError(ValueError):
@@ -61,26 +63,56 @@ class OverrideError(ValueError):
 # ----------------------------------------------------------------------------- overrides
 
 
-def apply_overrides(ir: dict, overrides: dict) -> list[dict]:
-    """Apply reviewer corrections in place; return the ledger (engine values kept)."""
+def block_target(b: dict) -> dict:
+    """What a correction keeps of the block it was written for (ADR-075): its kind and
+    a hash of its text (a table's cells, a figure's alternative text)."""
+    c = b["content"]
+    text = (c["text"] if "text" in c else c["logical_text"] if "logical_text" in c
+            else "\n".join(cell.get("text", "") for cell in c["cells"]) if "cells" in c else c.get("alt")) or ""
+    return {"kind": b["kind"], "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+
+def apply_overrides(ir: dict, overrides: dict, held: list[dict] | None = None) -> list[dict]:
+    """Apply reviewer corrections in place; return the ledger (engine values kept).
+
+    A correction that carries a ``target`` is applied only to the block it was written
+    for (ADR-075): block ids count the blocks of a page, so after a change of engine
+    rules or table mode an id can name another block. The target must match the block
+    as the engine made it or as an earlier correction of this file left it; if not, or
+    if the block is gone, the correction is set aside in ``held`` and the rest apply.
+    A correction without a target is applied by id alone, as before."""
+    held = held if held is not None else []
     problems = schemas.errors("overrides", overrides)
     if problems:
         raise OverrideError("; ".join(problems[:3]))
     if overrides["source_sha256"] != ir["document"]["source_sha256"]:
         raise OverrideError("overrides were written for a different source PDF")
     ledger, drop = [], set()
+    states = {b["id"]: [block_target(b)] for b in ir["blocks"]}  # every state a block has had in this run
     for ov in overrides["overrides"]:
-        action = ov["action"]
+        action, target = ov["action"], ov.get("target")
         if action in ("reparse_page", "set_region"):
             continue  # applied before cleanup (apply_reparse) and after the other corrections (regions)
         by_id = {b["id"]: b for b in ir["blocks"]}  # merges and splits change the block list
+        if action == "reorder":
+            ledger.append(_reorder(ir, ov, by_id, drop))
+            continue
         b = by_id.get(ov["block_id"])
         if b is None or b["id"] in drop:
             m = re.match(r"p(\d+)-b", ov["block_id"])
             if m and any(o["action"] == "reparse_page" and o["page_index"] == int(m.group(1)) for o in overrides["overrides"]):
                 raise OverrideError(f"override {ov['id']}: block {ov['block_id']} is on page {m.group(1)}, which was re-run with "
                                     "another engine; remove one of the two corrections")
+            if target is not None:
+                held.append({"override_id": ov["id"], "block_id": ov["block_id"], "action": action,
+                             "reason": "the block it was written for is no longer in the book"})
+                continue
             raise OverrideError(f"override {ov['id']}: unknown block {ov['block_id']}")
+        if target is not None and target not in states[b["id"]]:
+            held.append({"override_id": ov["id"], "block_id": b["id"], "action": action,
+                         "reason": f"the block with this id is not the one it was written for (a {target['kind']} with other text)"
+                         if target["kind"] == b["kind"] else f"the block with this id is now a {b['kind']}, not the {target['kind']} it was written for"})
+            continue
         before = {"kind": b["kind"], "content": copy.deepcopy(b["content"])}
         if action == "merge_next":
             k = ir["blocks"].index(b)
@@ -104,6 +136,7 @@ def apply_overrides(ir: dict, overrides: dict) -> list[dict]:
                 raise OverrideError(f"override {ov['id']}: block {b['id']} was already split")
             second["provenance"]["override_id"] = ov["id"]
             ir["blocks"].insert(ir["blocks"].index(b) + 1, second)
+            states[second["id"]] = [block_target(second)]
         if action == "replace_code":
             if b["kind"] != "code":
                 raise OverrideError(f"override {ov['id']}: block {b['id']} is not code")
@@ -111,7 +144,10 @@ def apply_overrides(ir: dict, overrides: dict) -> list[dict]:
             c["logical_text"] = ov["logical_text"] if ov["logical_text"].endswith("\n") else ov["logical_text"] + "\n"
             c["line_count"] = c["logical_text"].count("\n")
             c["leading_whitespace_signature"] = [len(x) - len(x.lstrip(" ")) for x in c["logical_text"].split("\n")[:-1]]
-            c["evidence_grade"] = "logical_reviewed"
+            c["evidence_grade"] = ov.get("grade", "logical_reviewed")
+            if "grade" in ov:  # a reviewer model read the characters off the page picture (ADR-099): no person has
+                c["normalization_log"].append({"op": "other", "detail": "characters corrected by a reviewer model against the page picture", "line": None})
+                b["provenance"]["transforms"].append("model_fix")
         elif action == "replace_text":
             if "text" not in b["content"]:
                 raise OverrideError(f"override {ov['id']}: block {b['id']} has no text")
@@ -131,8 +167,28 @@ def apply_overrides(ir: dict, overrides: dict) -> list[dict]:
         b["provenance"]["override_id"] = ov["id"]
         b["qa"] = {"status": "PASS", "checks": [{"rule": "human_override", "status": "PASS", "detail": f"{ov['author']}: {ov['reason']}"}]}
         ledger.append({"override_id": ov["id"], "block_id": b["id"], "action": action, "before": before})
+        states[b["id"]].append(block_target(b))
     ir["blocks"] = [b for b in ir["blocks"] if b["id"] not in drop]
     return ledger
+
+
+def _reorder(ir: dict, ov: dict, by_id: dict, drop: set) -> dict:
+    """Put the named blocks of one page into the places in reading order they hold, in
+    the order given (two index columns read across, ADR-064). Blocks not named stay
+    where they are; no text changes."""
+    ids = ov["block_ids"]
+    named = [by_id.get(i) for i in ids]
+    if len(set(ids)) != len(ids) or len(ids) < 2 or any(b is None or b["id"] in drop for b in named):
+        raise OverrideError(f"override {ov['id']}: block_ids must name two or more known blocks, each once")
+    if len({b["source_spans"][0]["page_index"] for b in named}) != 1:
+        raise OverrideError(f"override {ov['id']}: block_ids must all start on one page")
+    want = {id(b) for b in named}
+    places = [k for k, b in enumerate(ir["blocks"]) if id(b) in want]
+    before = [ir["blocks"][k]["id"] for k in places]
+    for k, b in zip(places, named):
+        ir["blocks"][k] = b
+        b["provenance"]["override_id"] = ov["id"]
+    return {"override_id": ov["id"], "block_id": ids[0], "action": "reorder", "before": {"order": before}}
 
 
 def _caption_target(ir: dict, cap: dict) -> str | None:
@@ -188,21 +244,26 @@ def apply_reparse(ir: dict, overrides: dict, pdf: Path, sha: str, cache: "StageC
 # ----------------------------------------------------------------------------- stages
 
 
-def _native_ir(pdf: Path, sha: str, pages: list[int], cache: StageCache) -> dict:
-    """Native extraction with a per-page cache (key: source hash, page, native code version)."""
+def _native_ir(pdf: Path, sha: str, pages: list[int], cache: StageCache, ocr_lang: str | None = None) -> dict:
+    """Native extraction with a per-page cache (key: source hash, page, native code version;
+    with OCR also its language and the reader's version)."""
     body = native_engine.book_body_size(pdf)  # book-level body size (F-26); part of the key
-    keys = {p: StageCache.key(source=sha, page=p, stage="native", version=NATIVE_VERSION, body=body) for p in pages}
+    read = {"ocr": f"{ocr_engine.ENGINE} {ocr_engine.version()} {ocr_lang} {OCR_VERSION}"} if ocr_lang else {}
+    keys = {p: StageCache.key(source=sha, page=p, stage="native", version=NATIVE_VERSION, body=body, **read) for p in pages}
     cached = {p: cache.get("native", k) for p, k in keys.items()}
     missing = [p for p, v in cached.items() if v is None]
     if missing:
-        res = native_engine.extract(pdf, missing, body_hint=body)
+        res = native_engine.extract(pdf, missing, body_hint=body, ocr_lang=ocr_lang)
         for p in missing:
             entry = {"page": next(g for g in res["ir"]["pages"] if g["page_index"] == p),
                      "blocks": [b for b in res["ir"]["blocks"] if b["source_spans"][0]["page_index"] == p],
                      "issues": [i for i in res["issues"] if i.get("page_index") == p],
-                     "note_marks": [mk for mk in res["note_marks"] if mk["page_index"] == p]}
+                     "note_marks": [mk for mk in res["note_marks"] if mk["page_index"] == p],
+                     "script_marks": [mk for mk in res["script_marks"] if mk["page_index"] == p],
+                     "ocr": next((o for o in res["ocr_pages"] if o["page_index"] == p), None)}
             cached[p] = entry
-            cache.put("native", keys[p], entry)
+            if p not in res.get("failed_pages", ()):  # a page that failed is read again by the next run
+                cache.put("native", keys[p], entry)
         doc = res["ir"]["document"]
     else:
         pdfdoc = pdfium.PdfDocument(str(pdf))
@@ -214,7 +275,9 @@ def _native_ir(pdf: Path, sha: str, pages: list[int], cache: StageCache) -> dict
     doc["languages"] = native_engine._languages(blocks)
     ir = {"schema": "techbook.book-ir", "schema_version": "0.2", "document": doc, "pages": [cached[p]["page"] for p in pages],
           "sections": [], "blocks": blocks}
-    return {"ir": ir, "issues": issues, "note_marks": [mk for p in pages for mk in cached[p].get("note_marks", [])]}
+    return {"ir": ir, "issues": issues, "note_marks": [mk for p in pages for mk in cached[p].get("note_marks", [])],
+            "script_marks": [mk for p in pages for mk in cached[p].get("script_marks", [])],
+            "ocr_pages": [cached[p]["ocr"] for p in pages if cached[p].get("ocr")]}
 
 
 def _coverage(pre: dict, ir: dict, issues: list[dict], pages: list[int]) -> dict:
@@ -445,7 +508,7 @@ def _resolve_page_links(docs: list[SpineDoc]) -> None:
         d.rendered.body = link.sub(fix, d.rendered.body)
 
 
-_NOTE_LINK = re.compile(r'(<a [^>]*class="(?:noteref|note-back)"[^>]*href=")#([^"]+)(">)(.*?)</a>', re.S)
+_NOTE_LINK = re.compile(r'(<a [^>]*class="(?:noteref|note-back|xref)"[^>]*href=")#([^"]+)(">)(.*?)</a>', re.S)
 
 
 def _resolve_note_links(docs: list[SpineDoc]) -> None:
@@ -478,6 +541,34 @@ def book_language(pre: dict, ir: dict) -> str:
     return lang
 
 
+def _profile_spec(profile: str | Path | None) -> str | None:
+    """A profile as a later rebuild can load it again: a built-in name or the file's full path."""
+    if profile is None:
+        return None
+    return str(profile) if str(profile) in style_profile.BUILTIN else str(Path(profile).resolve())
+
+
+def rebuild_options(book_dir: Path) -> dict:
+    """The ``convert`` arguments that build a converted book again the way it was built
+    (ADR-074), from its QA report: pages, writer, table mode, and the title, authors,
+    profile and tier that were asked for. A report from before the ``build`` record
+    gives what it holds. ``force`` is set: a rebuild of a converted book never turns
+    it back into a kept PDF (a tier 3 book converted with --force)."""
+    qa = json.loads((Path(book_dir) / "qa-report.json").read_text(encoding="utf-8"))
+    build, tier = qa.get("build") or {}, qa.get("tier") or {}
+    if "profile" in build:
+        profile = build["profile"]
+    else:
+        name = (qa.get("profile") or {}).get("name")
+        profile = name if name in style_profile.BUILTIN else None
+    tiers_file = build.get("tiers_file")
+    return {"pages": qa["pages"], "writer": qa.get("writer", "direct"), "tables": (qa.get("tables_hybrid") or {}).get("mode") or "native",
+            "title": build.get("title"), "authors": build.get("authors"), "profile": profile,
+            "tier": build["tier"] if "tier" in build else tier.get("applied"),
+            "tiers_file": Path(tiers_file) if tiers_file and Path(tiers_file).is_file() else None, "force": True,
+            "ocr": build.get("ocr")}
+
+
 def restyle(book_dir: Path, pdf: Path, profile: str | Path | None = None, epubcheck: bool = True, pandoc: Path = DEFAULT_PANDOC,
             title: str | None = None, authors: list[str] | None = None, golden_dirs: list[Path] | None = None) -> int:
     """Build a converted book's EPUB again from its stored IR with another style profile
@@ -497,11 +588,16 @@ def restyle(book_dir: Path, pdf: Path, profile: str | Path | None = None, epubch
     t0 = time.monotonic()
     pre = inspect_pdf(pdf)
     side = sidecar_metadata(pdf)
-    title, authors = book_metadata(pdf, pre["document"]["metadata"], title or side.get("title"), authors or side.get("authors"))
+    built = dict(prev.get("build") or {})  # the title and authors asked for at conversion stay unless new ones are given
+    built.update(title=title or built.get("title"), authors=authors or built.get("authors"), profile=_profile_spec(profile))
+    title, authors = book_metadata(pdf, pre["document"]["metadata"], built["title"] or side.get("title"), built["authors"] or side.get("authors"))
     qa_base = {k: prev[k] for k in ("coverage", "front_matter", "cleanup", "tables_hybrid", "overrides_applied")}
+    qa_base["build"] = built
+    qa_base["overrides_held"] = prev.get("overrides_held")
     qa_base["tier"] = prev.get("tier")
     qa_base["preservation"] = prev.get("preservation")
     qa_base["restyled"] = {"from_config_hash": prev["config_hash"]}
+    qa_base["ocr"] = prev.get("ocr")
     return _emit(ir, issues, pdf, book_dir, sha, prev["pages"], prev["writer"], title, authors, book_language(pre, ir),
                  prev["front_matter"].get("cover_page"), prof, epubcheck, pandoc, golden_dirs, qa_base,
                  {"restyled_from": prev["config_hash"]}, profile is not None, {}, t0, None)
@@ -511,8 +607,9 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
             title: str | None = None, epubcheck: bool = True, pandoc: Path = DEFAULT_PANDOC, cache_dir: Path | None = None,
             tables: str = "hybrid", golden_dirs: list[Path] | None = None, authors: list[str] | None = None,
             stop_after_ir: bool = False, profile: str | Path | None = None, tier: int | None = None, force: bool = False,
-            tiers_file: Path | None = None) -> int:
-    """Convert one PDF. With ``stop_after_ir`` only the finished IR is written
+            tiers_file: Path | None = None, ocr: str | None = None) -> int:
+    """Convert one PDF. With ``ocr`` ("ko", "ja", "en") pages without a text layer are
+    read by the local OCR engine (ADR-086). With ``stop_after_ir`` only the finished IR is written
     (``out_dir/ir.json``): no rendering, EPUB, EPUBCheck or round trip (quick checks).
 
     After the native extraction the book's tier is decided (``tier``, else the tiers
@@ -521,6 +618,9 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     Quick checks (``stop_after_ir``) do not look at tiers."""
     pdf, out_dir = Path(pdf), Path(out_dir)
     prof = style_profile.load(profile)  # a bad profile stops before any work
+    # what was asked for, kept in the QA report so a rebuild builds the same book (ADR-074)
+    build = {"title": title, "authors": list(authors) if authors else None, "profile": _profile_spec(profile), "tier": tier,
+             "tiers_file": str(Path(tiers_file).resolve()) if tiers_file else None, "ocr": ocr}
     timings: dict[str, float] = {}
     t0 = time.monotonic()
     sha_before = sha256_file(pdf)
@@ -534,9 +634,21 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     cache = StageCache(cache_dir)
 
     t = time.monotonic()
-    result = _native_ir(pdf, sha_before, pages, cache)
+    ocr_missing = bool(ocr) and not ocr_engine.available()
+    result = _native_ir(pdf, sha_before, pages, cache, None if ocr_missing else ocr)
     timings["native"] = round(time.monotonic() - t, 2)
     ir, issues = result["ir"], list(result["issues"])
+    ocr_rec = None
+    if ocr_missing:
+        issues.append({"severity": "major", "rule": "ocr.unavailable", "block_id": None, "page_index": None, "bbox": None,
+                       "message": "RapidOCR is not installed (pip install 'techbook-reflow[ocr]'); pages without a text layer stay pictures"})
+    elif ocr:
+        ocr_rec = {"engine": ocr_engine.ENGINE, "version": ocr_engine.version(), "model": ocr_engine.model(ocr), "language": ocr,
+                   "pages": result["ocr_pages"]}
+        for o in result["ocr_pages"]:
+            if o["low_lines"]:
+                issues.append({"severity": "minor", "rule": "ocr.low_confidence", "block_id": None, "page_index": o["page_index"], "bbox": None,
+                               "message": f"{o['low_lines']} of {o['lines']} lines read by OCR with a score under {ocr_engine.LOW_SCORE}"})
     tier_rec = None
     if not stop_after_ir:
         tier_rec = tiers.decide(ir, pdf, tier, tiers_file)
@@ -564,6 +676,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
         timings["tables"] = round(time.monotonic() - t, 2)
 
     ledger: list[dict] = []
+    held: list[dict] = []
     override_doc = json.loads(Path(overrides).read_text(encoding="utf-8")) if overrides else None
     if override_doc is not None:
         problems = schemas.errors("overrides", override_doc)
@@ -588,6 +701,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     # the cover joined to the next page would take that page's text into the cover (ADR-030)
     cover_pi = frontmatter.cover_page(ir, outline_items)
     cleanup_stats["joined_across_pages"] = cleanup.join_across_pages(ir)
+    cleanup_stats["code_joined_across_pages"] = cleanup.join_code_across_pages(ir)
     cleanup_stats["footnotes_joined_across_pages"] = cleanup.join_footnotes_across_pages(ir)
     cleanup_stats.update(cleanup.resolve_break_hyphens(ir))
     cleanup_stats["captions_across_pages"] = cleanup.captions_across_pages(ir)
@@ -601,13 +715,15 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
         front["outline_from_toc"] = len(outline_items)
 
     if override_doc is not None:
-        ledger += apply_overrides(ir, override_doc)
+        ledger += apply_overrides(ir, override_doc, held)
         try:
             ledger += regions.apply_regions(ir, override_doc, pdf, sha_before, cache)
         except regions.RegionError as exc:
             raise OverrideError(str(exc)) from exc
     build_sections(ir, outline_items)
     cleanup_stats.update(notes.link(ir, result.get("note_marks", [])))  # last: the text no longer changes
+    cleanup_stats.update(xrefs.link(ir))
+    cleanup_stats.update(scripts.link(ir, result.get("script_marks", [])))
     if stop_after_ir:
         out_dir.mkdir(parents=True, exist_ok=True)
         _write_json(out_dir / "ir.json", ir)
@@ -618,11 +734,12 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     title, authors = book_metadata(pdf, pre["document"]["metadata"], title or side.get("title"), authors or side.get("authors"))
 
     qa_base = {"coverage": _coverage(pre, ir, issues, pages), "front_matter": front, "cleanup": cleanup_stats, "tables_hybrid": hybrid_stats,
-               "overrides_applied": ledger, "tier": tier_rec}
+               "overrides_applied": ledger, "tier": tier_rec, "build": build, "overrides_held": held, "ocr": ocr_rec}
     t = time.monotonic()
     qa_base["preservation"] = preservation.check(ir, pdf)  # review hints: what the PDF shows and the book does not (ADR-029)
     timings["preserve"] = round(time.monotonic() - t, 2)
-    cfg = dict(pages=pages, writer=writer, tables=tables, overrides=str(overrides) if overrides else None, golden=[str(g) for g in golden_dirs or []])
+    cfg = dict(pages=pages, writer=writer, tables=tables, overrides=str(overrides) if overrides else None, golden=[str(g) for g in golden_dirs or []],
+               **({"ocr": ocr} if ocr else {}))  # in the hash only when asked for, so --resume keeps earlier books
     return _emit(ir, issues, pdf, out_dir, sha_before, pages, writer, title, authors, lang, cover_pi, prof, epubcheck, pandoc,
                  golden_dirs, qa_base, cfg, profile is not None, timings, t0, cache)
 
@@ -646,7 +763,7 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
             for n, ch in enumerate(documents(ir)):
                 name = "front.xhtml" if ch["id"] == "sec-front" else f"ch{n:03d}.xhtml"
                 blocks = [by_id[i] for i in ch["block_ids"] if i in by_id]
-                r = render(ir, pdf, blocks=blocks, emitted_pages=emitted, cropper=cropper, heading_levels=levels)
+                r = render(ir, pdf, blocks=blocks, emitted_pages=emitted, cropper=cropper, heading_levels=levels, lang=lang)
                 review_blocks += r.review_blocks
                 docs.append(SpineDoc(name, ch["title"] or title, r))
                 for element_id in r.ids:  # only ids that were really written
@@ -713,12 +830,18 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         }
         if profile_given:
             qa["profile"] = prof.record()
+        if qa_base.get("ocr"):
+            qa["ocr"] = qa_base["ocr"]
         if qa_base.get("restyled"):
             qa["restyled"] = qa_base["restyled"]
         if qa_base.get("preservation"):
             qa["preservation"] = qa_base["preservation"]
         if qa_base.get("tier"):
             qa["tier"] = qa_base["tier"]
+        if qa_base.get("build"):
+            qa["build"] = qa_base["build"]
+        if qa_base.get("overrides_held"):
+            qa["overrides_held"] = qa_base["overrides_held"]
         for name, schema_name, doc in (("run-status.json", "run-status", status), ("qa-report.json", "qa-report", qa)):
             problems = schemas.errors(schema_name, doc)
             if problems:  # our own output must meet its contract
@@ -731,10 +854,16 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         (staging / "run-status.json").write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
         (staging / "review").mkdir()
         (staging / "review" / "index.html").write_text(_review_page(ir, review_ids, pdf), encoding="utf-8")
+        for name in KEPT_FILES:  # records of the book that a conversion does not write
+            if (out_dir / name).is_file() and not (staging / name).exists():
+                shutil.copy2(out_dir / name, staging / name)
         _publish(staging, out_dir)
         return code
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+KEPT_FILES = ("model-review.json",)  # the model review's report: what it corrected and could not (ADR-077)
 
 
 def _publish(staging: Path, out_dir: Path) -> None:
@@ -1004,6 +1133,7 @@ def _batch_book(pdf: Path, out_root: Path, resume: bool, opts: dict) -> dict:
         entry["output"] = out.name
         want = config_hash(pages=opts.get("pages") or list(range(_page_count(pdf))), writer=opts.get("writer", "direct"), tables=opts.get("tables", "hybrid"),
                            overrides=str(opts["overrides"]) if opts.get("overrides") else None, golden=[str(g) for g in opts.get("golden_dirs") or []],
+                           **({"ocr": opts["ocr"]} if opts.get("ocr") else {}),  # as convert() hashes it
                            **({"profile": style_profile.load(opts["profile"]).sha256} if opts.get("profile") is not None else {}))
         prev = out / "qa-report.json"
         finished = out / "run-status.json"  # written last (_copy_outputs): without it the book never finished

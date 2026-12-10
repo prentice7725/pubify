@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator
 from techbook import schemas
 from tests.conftest import load_example
 
-SCHEMA_NAMES = ["common", "preflight", "book-ir", "run-status", "benchmark-selection"]
+SCHEMA_NAMES = ["common", "preflight", "book-ir", "run-status", "benchmark-selection", "reader-check"]
 
 
 @pytest.mark.parametrize("name", SCHEMA_NAMES)

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://techbook-reflow.local/schemas/reader-check.schema.json",
+  "title": "Layout check of an EPUB in a browser at phone sizes",
+  "description": "Written by `techbook reader-check` (ADR-087). A hint for whoever reads the book on a device: the engine is a desktop browser, not the reading app, so this is not a reading test (reader-test.schema.json).",
+  "type": "object",
+  "required": ["schema", "schema_version", "epub_sha256", "engine", "screens", "documents", "counts", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "techbook.reader-check"},
+    "schema_version": {"const": "0.1"},
+    "epub_sha256": {"$ref": "common.schema.json#/$defs/sha256", "description": "SHA256 of the checked EPUB."},
+    "engine": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {"name": {"enum": ["chromium", "webkit"]}, "version": {"type": "string", "minLength": 1}}
+    },
+    "screens": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["width", "height", "font_scale"],
+        "additionalProperties": false,
+        "properties": {
+          "width": {"type": "integer", "minimum": 1, "description": "CSS px"},
+          "height": {"type": "integer", "minimum": 1},
+          "font_scale": {"type": "number", "exclusiveMinimum": 0, "description": "1 is the book's own text size"}
+        }
+      }
+    },
+    "documents": {"type": "integer", "minimum": 0, "description": "Spine documents opened."},
+    "counts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}, "description": "Findings by rule."},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["document", "rule", "block_id", "tag"],
+        "additionalProperties": false,
+        "properties": {
+          "document": {"type": "string", "description": "File name of the spine document."},
+          "rule": {
+            "enum": ["overflow", "scrolls", "taller_than_screen", "broken_image", "broken_link"],
+            "description": "overflow: reaches past a side of the screen. scrolls: a box that scrolls sideways. taller_than_screen: asked to stay on one page but taller than one. broken_image: did not load. broken_link: no such document or id in the book."
+          },
+          "block_id": {"type": ["string", "null"], "description": "Id of the nearest enclosing element that has one (a Book IR block id for body content)."},
+          "tag": {"type": "string"},
+          "cls": {"type": ["string", "null"]},
+          "width": {"type": "integer"},
+          "font_scale": {"type": "number"},
+          "amount": {"type": "integer", "minimum": 0, "description": "CSS px past the screen edge, of sideways scroll, or over the screen height."},
+          "href": {"type": "string", "description": "broken_link only."}
+        }
+      }
+    }
+  }
+}

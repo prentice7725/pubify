@@ -220,8 +220,10 @@ def _plain_running_heads(ir: dict, geo: dict) -> int:
     body = heights[len(heights) // 2] if heights else 11.0
     seen: dict[tuple, list[dict]] = {}
     for b in ir["blocks"]:
-        if b["kind"] not in ("paragraph", "heading") or len(b["source_spans"]) != 1:
+        if b["kind"] not in ("paragraph", "heading", "footnote") or len(b["source_spans"]) != 1:
             continue
+        if b["kind"] == "footnote" and _NOTE_START.match(b["content"].get("text", "")):
+            continue  # small print under the text reads as a footnote (ADR-081); a numbered one is a note
         text = "".join(b["content"].get("text", "").split())
         h = geo[b["source_spans"][0]["page_index"]]["canonical_height"]
         x0, y0, x1, y1 = _box(b)
@@ -314,6 +316,51 @@ def join_across_pages(ir: dict) -> int:
         page_of = [b["source_spans"][-1]["page_index"] for b in blocks]
         i = blocks.index(a)
     ir["blocks"] = blocks
+    return joined
+
+
+def join_code_across_pages(ir: dict) -> int:
+    """Join a command box cut by the page end (ADR-071).
+
+    native marks the part under the last rule of a page and the part above the first
+    rule of the next page (``native.OPEN_BOX`` in the normalization log). The two are
+    one box when nothing but page furniture, footnotes or figures stands between them.
+    """
+    from .engines.native import OPEN_BOX
+
+    def marked(b, side):
+        return b["kind"] == "code" and any(e.get("detail") == OPEN_BOX[side] for e in b["content"].get("normalization_log", []))
+
+    blocks = ir["blocks"]
+    gone: set[str] = set()
+    joined = 0
+    for i, a in enumerate(blocks):
+        if a["id"] in gone or not marked(a, "bottom"):
+            continue
+        pa = a["source_spans"][-1]["page_index"]
+        j = i + 1
+        while j < len(blocks) and blocks[j]["kind"] in _BETWEEN and blocks[j]["source_spans"][0]["page_index"] <= pa + 1:
+            j += 1
+        if j >= len(blocks) or blocks[j]["source_spans"][0]["page_index"] != pa + 1 or not marked(blocks[j], "top"):
+            continue
+        b = blocks[j]
+        ca, cb = a["content"], b["content"]
+        for key in ("observed_text", "logical_text"):
+            ca[key] = ca[key] + cb[key]
+        ca["line_count"] = ca["logical_text"].count("\n")
+        ca["leading_whitespace_signature"] = ca.get("leading_whitespace_signature", []) + cb.get("leading_whitespace_signature", [])
+        kept = [e for e in ca["normalization_log"] if e.get("detail") != OPEN_BOX["bottom"]]
+        ca["normalization_log"] = kept + [e for e in cb["normalization_log"] if e.get("detail") != OPEN_BOX["top"] and e not in kept]
+        ca["normalization_log"].append({"op": "other", "detail": "command box joined across a page break", "line": None})
+        if cb.get("evidence_grade") == "uncertain":
+            ca["evidence_grade"] = "uncertain"
+        a["source_spans"] = a["source_spans"] + [dict(s, order=len(a["source_spans"]) + k) for k, s in enumerate(b["source_spans"])]
+        a["provenance"]["transforms"] = sorted(set(a["provenance"]["transforms"]) | {"joined_across_pages"})
+        if _ORDER.get(b["qa"]["status"], 0) > _ORDER.get(a["qa"]["status"], 0):
+            a["qa"] = b["qa"]
+        gone.add(b["id"])
+        joined += 1
+    ir["blocks"] = [b for b in blocks if b["id"] not in gone]
     return joined
 
 
@@ -482,6 +529,8 @@ def join_footnotes_across_pages(ir: dict) -> int:
         nxt = [b for b in by_page.get(pi + 1, []) if b["id"] not in gone]
         if not nxt:
             continue
+        if not any(_NOTE_START.match(n["content"]["text"]) or "joined_across_pages" in n["provenance"]["transforms"] for n in notes):
+            continue  # no note on the page: small print of another kind (labels, a running foot; ADR-081)
         b = nxt[0]
         ta, tb = a["content"]["text"], b["content"]["text"]
         if (not ta.strip() or not tb.strip() or _SENTENCE_END.search(ta) or _NOTE_START.match(tb)

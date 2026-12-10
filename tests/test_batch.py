@@ -185,3 +185,26 @@ def test_engine_process_does_not_outlive_ctrl_c(tmp_path, monkeypatch):
         isolation.run([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, dict(__import__("os").environ), timeout=120)
     assert started
     assert not psutil.pid_exists(started[0]) or psutil.Process(started[0]).status() == psutil.STATUS_ZOMBIE
+
+
+def test_a_batch_reads_scans_when_asked_and_resume_knows_the_difference(tmp_path, monkeypatch):
+    from tests.test_ocr import TEXT, _fake_reader, _scan
+
+    _fake_reader(monkeypatch, TEXT)
+    pdfs, out = [_scan(tmp_path / "scan.pdf")], tmp_path / "books"
+    convert_batch(pdfs, out, tables="native", epubcheck=False, ocr="ko")
+    book = out / _status(out)["books"][0]["output"]
+    qa = json.loads((book / "qa-report.json").read_text(encoding="utf-8"))
+    assert qa["ocr"]["language"] == "ko" and [p["page_index"] for p in qa["ocr"]["pages"]] == [0]
+    convert_batch(pdfs, out, resume=True, tables="native", epubcheck=False, ocr="ko")
+    assert _status(out)["books"][0]["status"] == "skipped"
+    convert_batch(pdfs, out, resume=True, tables="native", epubcheck=False)  # other settings: converted again, as pictures
+    assert _status(out)["books"][0]["status"] == "done"
+    assert json.loads((book / "qa-report.json").read_text(encoding="utf-8")).get("ocr") is None
+
+
+def test_the_batch_command_takes_the_ocr_language():
+    from techbook.cli import build_parser
+
+    assert build_parser().parse_args(["convert-batch", "books", "--out-dir", "out", "--ocr", "ja"]).ocr == "ja"
+    assert build_parser().parse_args(["convert-batch", "books", "--out-dir", "out"]).ocr is None

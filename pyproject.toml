@@ -25,6 +25,13 @@ dependencies = [
   "psutil>=6",
 ]
 
+[project.optional-dependencies]
+# Reading scanned pages (techbook convert --ocr, ADR-086). The models are fetched on first use.
+ocr = [
+  "rapidocr>=3.10",
+  "onnxruntime>=1.20",
+]
+
 [project.scripts]
 techbook = "techbook.cli:main"
 

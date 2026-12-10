@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 import posixpath
 import subprocess
 import tempfile
@@ -21,6 +22,8 @@ from techbook import externals
 
 XHTML = "{http://www.w3.org/1999/xhtml}"
 EPUB_NS = "{http://www.idpf.org/2007/ops}"
+SVG = "{http://www.w3.org/2000/svg}"
+_BLOCK_ID = re.compile(r"p\d+-")  # the id of an IR block (a page, then its place on it)
 DEFAULT_JAR = externals.epubcheck_jar()
 
 
@@ -71,7 +74,7 @@ def _spine(z: zipfile.ZipFile) -> list[str]:
 
 def read_epub(epub: Path) -> dict:
     """Ids, code texts, figures, tables, images and pagebreaks found in spine documents."""
-    out = {"ids": {}, "pre": [], "img": [], "img_missing": [], "tables": 0, "pagebreaks": 0, "parse_errors": [], "text": []}
+    out = {"ids": {}, "pre": [], "img": [], "img_missing": [], "tables": 0, "pagebreaks": 0, "parse_errors": [], "text": [], "by_id": {}}
     with zipfile.ZipFile(epub) as z:
         names = set(z.namelist())
         for doc in _spine(z):
@@ -86,6 +89,9 @@ def read_epub(epub: Path) -> dict:
                 tag = el.tag.replace(XHTML, "")
                 if "id" in el.attrib:
                     out["ids"][el.attrib["id"]] = tag
+                    if _BLOCK_ID.match(el.attrib["id"]):  # a block: what it says and whether it shows a picture
+                        out["by_id"][el.attrib["id"]] = {"text": "".join("".join(el.itertext()).split()),
+                                                         "pictures": sum(1 for d in el.iter() if d.tag in (f"{XHTML}img", f"{SVG}image"))}
                 if tag == "pre":
                     out["pre"].append({"id": el.attrib.get("id"), "text": "".join(el.itertext())})
                 elif tag == "img":
@@ -98,6 +104,19 @@ def read_epub(epub: Path) -> dict:
                 if el.attrib.get(f"{EPUB_NS}type") == "pagebreak" or el.attrib.get("role") == "doc-pagebreak":
                     out["pagebreaks"] += 1
     return out
+
+
+SAME_TEXT = ("heading", "paragraph", "caption", "footnote")
+HELD_TEXT = ("list", "reference", "callout")
+LEFT_OUT = 12  # characters of a block that its element may leave out (a marker, a leader, a page number)
+
+
+def _within(got: str, want: str) -> bool:
+    """``got`` is ``want`` with at most LEFT_OUT characters left out and none added."""
+    if len(want) - len(got) > LEFT_OUT or len(got) > len(want):
+        return False
+    it = iter(want)
+    return all(ch in it for ch in got)
 
 
 def roundtrip(ir: dict, epub: Path) -> dict:
@@ -134,6 +153,42 @@ def roundtrip(ir: dict, epub: Path) -> dict:
             if want and want not in flat:
                 issues.append({"severity": "critical", "rule": "roundtrip.text_missing", "message": "block text not found in the EPUB", "block_id": b["id"],
                                "page_index": b["source_spans"][0]["page_index"], "bbox": None})
+    # A block whose element is there must also say what the IR says: an element that kept
+    # its id and lost or changed its text passed this check before.
+    for b in ir["blocks"]:
+        el = seen["by_id"].get(b["id"])
+        if el is None:
+            continue
+        kind, c, why = b["kind"], b["content"], None
+        want = "".join(str(c.get("text") or "").split())
+        if seen["ids"].get(b["id"]) == "section":
+            # Pandoc puts a heading's id on the section it opens: the heading is in it
+            if want not in el["text"]:
+                why = ("roundtrip.text_changed", "the text of the block is not in its section of the EPUB")
+        elif kind in SAME_TEXT:
+            if want != el["text"]:
+                why = ("roundtrip.text_changed", "the text of the block in the EPUB differs from the IR")
+        elif kind in HELD_TEXT:
+            # a list item is written without its printed marker, a contents entry with its
+            # page as a link: the EPUB's text is the IR's with a few characters left out
+            page = "".join(str((c.get("toc") or {}).get("label") or "").split())  # a contents entry is followed by its page
+            got = el["text"][:-len(page)] if page and el["text"].endswith(page) and not _within(el["text"], want) else el["text"]
+            if not _within(got, want):
+                why = ("roundtrip.text_changed", "the text of the block in the EPUB is not the text of the IR")
+        elif kind == "table" and seen["ids"].get(b["id"]) == "table":
+            at = 0
+            for cell in sorted(c.get("cells") or [], key=lambda x: (x.get("row", 0), x.get("col", 0))):  # as they are written
+                t = "".join(str(cell.get("text") or "").split())
+                at = el["text"].find(t, at)
+                if at < 0:
+                    why = ("roundtrip.table_cell_missing", f"the cell at row {cell.get('row')}, column {cell.get('col')} is not in the table of the EPUB, or not in its place")
+                    break
+                at += len(t)
+        elif kind == "figure" and not el["pictures"]:
+            why = ("roundtrip.figure_without_image", "the figure of the EPUB shows no picture")
+        if why:
+            issues.append({"severity": "critical", "rule": why[0], "message": why[1], "block_id": b["id"],
+                           "page_index": b["source_spans"][0]["page_index"], "bbox": None})
     for e in seen["parse_errors"]:
         issues.append({"severity": "critical", "rule": "roundtrip.xhtml_parse_error", "message": e, "block_id": None, "page_index": None, "bbox": None})
     pages = len({b["source_spans"][0]["page_index"] for b in ir["blocks"]})  # a marker is written for every page that has blocks

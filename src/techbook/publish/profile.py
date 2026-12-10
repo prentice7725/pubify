@@ -121,6 +121,8 @@ def _num(v: float) -> str:
 _REST = """\
 pre.code code { font-family: inherit; }
 pre.code span.cl { display: block; }
+pre.code.long { break-inside: auto; page-break-inside: auto; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+pre.code.long span.cl { break-inside: avoid; page-break-inside: avoid; }
 pre.code span.hl { background-color: rgba(64, 128, 255, 0.28); }
 p.code-caption, figcaption, caption { font-size: 0.85em; color: #444; }
 ol.callouts { font-size: 0.85em; margin: 0.2em 0 0.8em; }

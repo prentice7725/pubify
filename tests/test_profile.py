@@ -77,16 +77,31 @@ def test_cli_profile_flags_and_restyle(synthetic_dir, tmp_path):
     out = tmp_path / "book"
     assert main(["convert", str(pdf), "--out", str(out), "--tables", "native", "--no-epubcheck", "--profile", "nope"]) == 3
     assert not out.exists()
-    assert main(["convert", str(pdf), "--out", str(out), "--tables", "native", "--no-epubcheck", "--profile", "compact"]) == 2
+    assert main(["convert", str(pdf), "--out", str(out), "--tables", "native", "--no-epubcheck", "--profile", "compact", "--strict"]) == 2
     assert json.loads((out / "qa-report.json").read_text(encoding="utf-8"))["profile"]["name"] == "compact"
     before = (out / "content.json").read_bytes()
-    assert main(["restyle", str(out), "--pdf", str(pdf), "--no-epubcheck"]) == 2
+    assert main(["restyle", str(out), "--pdf", str(pdf), "--no-epubcheck"]) == 0  # 2 only with --strict
     qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
     assert "profile" not in qa and qa["restyled"]["from_config_hash"]
     assert (out / "content.json").read_bytes() == before
     other = tmp_path / "other.pdf"
     other.write_bytes(pdf.read_bytes() + b"\n% changed\n")
     assert main(["restyle", str(out), "--pdf", str(other)]) == 3
+
+
+def test_restyle_keeps_the_title_the_book_was_converted_with(synthetic_dir, tmp_path):
+    """Another look is not another title (ADR-074): restyle without --title used to
+    fall back to the PDF's own title."""
+    from techbook.convert import restyle
+
+    pdf, out = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
+    convert(pdf, out, tables="native", epubcheck=False, title="내 제목", profile="compact")
+    restyle(out, pdf, epubcheck=False)
+    with zipfile.ZipFile(_epub(out)) as z:
+        opf = z.read(next(n for n in z.namelist() if n.endswith(".opf"))).decode("utf-8")
+    assert re.findall(r"<dc:title[^>]*>([^<]*)<", opf) == ["내 제목"]
+    build = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))["build"]
+    assert build["title"] == "내 제목" and build["profile"] is None  # restyled with the default look
 
 
 def test_cli_batch_resume_respects_the_profile(synthetic_dir, tmp_path):

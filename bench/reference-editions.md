@@ -33,9 +33,9 @@
 
 ```powershell
 uv run python -m bench.reference_epub output/reference-editions/progit.epub
-uv run techbook convert output/reference-editions/eloquent.pdf --pages 16 --tier 1 --tables native --out output/reference-editions/eloquent-sample
+uv run techbook convert output/reference-editions/eloquent.pdf --pages 17 --tier 1 --tables native --out output/reference-editions/eloquent-sample
 uv run python -m bench.reference_epub output/reference-editions/eloquent.epub --excerpt output/reference-editions/eloquent-sample/eloquent.epub
-uv run techbook convert output/reference-editions/progit.pdf --pages 16 --tier 1 --tables native --out output/reference-editions/progit-sample
+uv run techbook convert output/reference-editions/progit.pdf --pages 17 --tier 1 --tables native --out output/reference-editions/progit-sample
 ```
 
 확인한 파일의 SHA-256 앞 16자

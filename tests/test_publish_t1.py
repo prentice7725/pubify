@@ -117,3 +117,16 @@ def test_split_keeps_links_valid(synthetic_dir, tmp_path, monkeypatch):
         nav = z.read("EPUB/nav.xhtml").decode("utf-8")
     for href in re.findall(r'href="([^"#]+)#', nav):
         assert f"EPUB/{href}" in names
+
+
+def test_a_long_listing_may_be_cut_between_pages_and_a_short_one_not():
+    """ADR-096: kept whole, a listing taller than the screen leaves a page half empty and is cut all the same."""
+    from techbook.publish import profile, xhtml
+
+    assert xhtml.code_rows("a = 1\nb = 2\n") == 2
+    assert xhtml.code_rows("x" * 81) == 3                 # a line wrapped twice on a phone
+    assert xhtml.code_rows("# " + "가" * 20) == 2          # Hangul takes two cells
+    assert xhtml.code_rows("\n".join(["line"] * 20)) == xhtml.LONG_CODE_ROWS
+    css = profile.css(profile.DEFAULT)
+    assert "pre.code.long { break-inside: auto;" in css and "pre.code.long span.cl { break-inside: avoid;" in css
+    assert css.index("break-inside: avoid; page-break-inside: avoid; }\n") < css.index("pre.code.long {")  # the later rule wins

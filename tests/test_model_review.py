@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 
 import pypdfium2 as pdfium
 import pytest
@@ -11,6 +12,7 @@ from bench.model_review import compare, plan_seeds, translate
 from bench.side_by_side import stack_parts
 from techbook.convert import apply_overrides
 from techbook.geometry import crop_box
+from techbook.review.model import fixed_code as model_fixed
 
 LONG = " is a sentence long enough to count as a real paragraph in the book, and too long to hide."
 
@@ -305,20 +307,23 @@ def test_a_region_takes_over_the_captions_of_the_blocks_it_replaces():
 def test_a_correction_the_engine_refuses_is_set_aside_and_the_rest_apply(tmp_path, monkeypatch):
     import json
 
-    import bench.model_review as mr
+    import techbook.review.model as mr
     from techbook.convert import OverrideError
 
     book = tmp_path / "book"
     book.mkdir()
     (book / "content.json").write_text(json.dumps({"ir": _clean()}), encoding="utf-8")
-    (book / "qa-report.json").write_text(json.dumps({"pages": [0]}), encoding="utf-8")
+    (book / "qa-report.json").write_text(json.dumps({"pages": [0], "tables_hybrid": {"mode": "hybrid"}, "tier": {"applied": 2}}),
+                                         encoding="utf-8")
     corrections = tmp_path / "c.json"
     corrections.write_text(json.dumps({"reviewer": "m", "corrections": [
         {"action": "set_kind", "block_id": "p0-b0001", "kind": "paragraph"},
         {"action": "set_kind", "block_id": "p0-b0002", "kind": "heading"}]}), encoding="utf-8")
     calls = []
 
-    def rebuild(pdf, out, pages, entries, sha, cache):
+    def rebuild(pdf, out, entries, sha, cache, opts):
+        # the draft's settings, so the rebuild has the blocks it named
+        assert (opts["pages"], opts["tables"], opts["tier"], opts["force"]) == ([0], "hybrid", 2, True)
         calls.append([e["id"] for e in entries])
         if any(e["id"] == "m-2" for e in entries):
             raise OverrideError("override m-2: block p0-b0002 inside the region has the correction m-1; remove one of the two")
@@ -330,3 +335,304 @@ def test_a_correction_the_engine_refuses_is_set_aside_and_the_rest_apply(tmp_pat
     assert calls == [["m-1", "m-2"], ["m-1"]]
     assert [e["id"] for e in report["accepted"]] == ["m-1"]
     assert report["rejected"][0]["id"] == "m-2" and report["rejected"][0]["rejected"].startswith("engine:")
+
+
+def test_a_reviewer_cannot_remove_a_figure_or_a_table():
+    """Their content is not text the length limit sees: a table with 900 characters in
+    its cells used to be dropped."""
+    ir = _clean()
+    cells = [{"row": r, "col": c, "text": "x" * 100} for r in range(3) for c in range(3)]
+    ir["blocks"].append(_blk("p0-b0013", "table", 520, content={"n_rows": 3, "n_cols": 3, "cells": cells, "crop_asset_id": "a"}))
+    ok, rejected = translate(ir, [{"action": "drop", "block_id": "p0-b0008"}, {"action": "drop", "block_id": "p0-b0013"},
+                                  {"action": "drop", "block_id": "p0-b0012"}], "m")
+    assert [o["block_id"] for o in ok] == ["p0-b0012"]  # the page number
+    assert [r["block_id"] for r in rejected] == ["p0-b0008", "p0-b0013"] and all("unresolved" in r["rejected"] for r in rejected)
+
+
+def test_corrections_on_top_of_a_base_get_ids_of_their_own(tmp_path, monkeypatch):
+    """With --base the new corrections are numbered after the base's: two ``m-1`` in
+    one file were undone together in the review page."""
+    import json
+
+    import techbook.review.model as mr
+
+    book = tmp_path / "book"
+    book.mkdir()
+    (book / "content.json").write_text(json.dumps({"ir": _clean()}), encoding="utf-8")
+    (book / "qa-report.json").write_text(json.dumps({"pages": [0], "tables_hybrid": {"mode": "native"}}), encoding="utf-8")
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"overrides": [{"id": "m-1", "action": "drop", "block_id": "p0-b0012", "reason": "r", "author": "m"},
+                                              {"id": "ov-0007", "action": "drop", "block_id": "p0-b0012", "reason": "r", "author": "t"},
+                                              {"id": "m-4", "action": "drop", "block_id": "p0-b0012", "reason": "r", "author": "m"}]}),
+                    encoding="utf-8")
+    corrections = tmp_path / "c.json"
+    corrections.write_text(json.dumps({"corrections": [{"action": "set_kind", "block_id": "p0-b0001", "kind": "paragraph"},
+                                                       {"action": "set_kind", "block_id": "p0-b0002", "kind": "heading"}]}), encoding="utf-8")
+    seen = []
+
+    def rebuild(pdf, out, entries, sha, cache, opts):
+        seen.extend(e["id"] for e in entries)
+        out.mkdir(parents=True, exist_ok=True)
+        return {"exit_code": 2}
+
+    monkeypatch.setattr(mr, "_rebuild", rebuild)
+    mr.apply(book, tmp_path / "unused.pdf", corrections, tmp_path / "out", base=base)
+    assert seen == ["m-1", "ov-0007", "m-4", "m-5", "m-6"]
+
+
+def test_a_correction_the_build_held_is_reported_as_rejected(tmp_path, monkeypatch):
+    """A correction whose block was not the one it was written for (ADR-075) is not
+    counted as applied."""
+    import json
+
+    import techbook.review.model as mr
+    from techbook.convert import block_target
+
+    book = tmp_path / "book"
+    book.mkdir()
+    (book / "content.json").write_text(json.dumps({"ir": _clean()}), encoding="utf-8")
+    (book / "qa-report.json").write_text(json.dumps({"pages": [0], "tables_hybrid": {"mode": "native"}}), encoding="utf-8")
+    corrections = tmp_path / "c.json"
+    corrections.write_text(json.dumps({"reviewer": "m", "corrections": [
+        {"action": "set_kind", "block_id": "p0-b0001", "kind": "paragraph"},
+        {"action": "set_kind", "block_id": "p0-b0002", "kind": "heading"}]}), encoding="utf-8")
+
+    def rebuild(pdf, out, entries, sha, cache, opts):
+        assert entries[0]["target"] == block_target(_clean()["blocks"][0])
+        out.mkdir(parents=True, exist_ok=True)
+        return {"exit_code": 2, "held": [{"override_id": "m-2", "block_id": "p0-b0002", "action": "set_kind", "reason": "not the block"}]}
+
+    monkeypatch.setattr(mr, "_rebuild", rebuild)
+    report = mr.apply(book, tmp_path / "unused.pdf", corrections, tmp_path / "out")
+    assert [e["id"] for e in report["accepted"]] == ["m-1"]
+    assert report["rejected"][0]["id"] == "m-2" and report["rejected"][0]["rejected"] == "engine: not the block"
+
+
+def test_apply_rebuilds_the_draft_with_its_title_profile_and_pages(synthetic_dir, tmp_path, monkeypatch):
+    """The corrected book is the draft plus the corrections (ADR-074): it used to lose
+    the title and profile the draft was converted with, even with no correction."""
+    import json
+    import re
+    import zipfile
+
+    import techbook.review.model as mr
+    from techbook.convert import convert, epub_path
+
+    monkeypatch.setattr(mr, "convert", lambda *a, **k: convert(*a, **{**k, "epubcheck": False}))
+    pdf, draft, out = synthetic_dir / "text_mixed.pdf", tmp_path / "draft", tmp_path / "v1"
+    convert(pdf, draft, pages=[0, 1], tables="native", epubcheck=False, title="내 제목", profile="compact")
+    corrections = tmp_path / "c.json"
+    corrections.write_text(json.dumps({"reviewer": "m", "corrections": []}), encoding="utf-8")
+    mr.apply(draft, pdf, corrections, out)
+    was, now = (json.loads((d / "qa-report.json").read_text(encoding="utf-8")) for d in (draft, out))
+    for key in ("pages", "build", "profile", "counts"):
+        assert now[key] == was[key], key
+    with zipfile.ZipFile(epub_path(out)) as z:
+        opf = z.read(next(n for n in z.namelist() if n.endswith(".opf"))).decode("utf-8")
+    assert re.findall(r"<dc:title[^>]*>([^<]*)<", opf) == ["내 제목"]
+
+
+def test_reorder_puts_the_named_blocks_into_their_places_in_the_order_given():
+    """Two index columns read across: the reviewer lists the page's blocks in reading
+    order and they take the places they hold; blocks not named, such as the folio, stay
+    (ADR-064). The text is untouched and the old order is kept in the ledger."""
+    ir = _clean()
+    order = ["p0-b0001", "p0-b0004", "p0-b0002", "p0-b0005", "p0-b0003"]
+    ok, rejected = translate(ir, [{"action": "reorder", "block_ids": order, "reason": "two columns"}], "m")
+    assert rejected == [] and ok[0]["block_ids"] == order
+    texts = {b["id"]: copy.deepcopy(b["content"]) for b in ir["blocks"]}
+    ledger = apply_overrides(ir, _doc(ok))
+    assert [b["id"] for b in ir["blocks"]][:5] == order
+    assert [b["id"] for b in ir["blocks"]][5:] == [f"p0-b{n:04d}" for n in range(6, 13)]
+    assert all(b["content"] == texts[b["id"]] for b in ir["blocks"])
+    assert ledger[0]["before"]["order"] == [f"p0-b{n:04d}" for n in range(1, 6)]
+
+    other_page = copy.deepcopy(ir["blocks"][6])
+    other_page["id"], other_page["source_spans"][0]["page_index"] = "p1-b0001", 1
+    ir["blocks"].append(other_page)
+    for bad in (["p0-b0001"], ["p0-b0001", "p0-b0001"], ["p0-b0001", "p0-b0099"], ["p0-b0001", "p1-b0001"], order):
+        assert translate(ir, [{"action": "reorder", "block_ids": bad}], "m")[0] == []  # the last is already in that order
+
+
+def test_model_review_command_checks_its_inputs_and_names_a_missing_playwright(tmp_path, monkeypatch, capsys):
+    """techbook model-review (the plugin's steps, ADR-065): a folder that is not a
+    conversion, a PDF that is not its source and a missing Playwright Python each stop
+    with exit 3 and say why."""
+    import json
+
+    from techbook import externals
+    from techbook.cli import main
+    from techbook.preflight import sha256_file
+
+    pdf = tmp_path / "book.pdf"
+    _pdf_with_inherited_box(pdf)
+    assert main(["model-review", "bundle", str(tmp_path / "nothing"), str(pdf), str(tmp_path / "b")]) == 3
+    assert "need a converted book folder" in capsys.readouterr().err
+
+    book = tmp_path / "book"
+    book.mkdir()
+    ir = _clean()
+    (book / "content.json").write_text(json.dumps({"ir": ir}), encoding="utf-8")
+    (book / "qa-report.json").write_text(json.dumps({"pages": [0]}), encoding="utf-8")
+    assert main(["model-review", "bundle", str(book), str(pdf), str(tmp_path / "b")]) == 3
+    assert "hash differs" in capsys.readouterr().err
+
+    ir["document"]["source_sha256"] = sha256_file(pdf)
+    ir["pages"] = [{"page_index": 0, "canonical_width": 595.0, "canonical_height": 842.0}]
+    (book / "content.json").write_text(json.dumps({"ir": ir}), encoding="utf-8")
+    monkeypatch.setattr(externals, "playwright_python", lambda: None)
+    assert main(["model-review", "bundle", str(book), str(pdf), str(tmp_path / "b"), "--pages", "1", "--no-hints"]) == 3
+    assert "TECHBOOK_PLAYWRIGHT_PY" in capsys.readouterr().err
+
+
+def test_a_reviewer_corrects_the_characters_of_a_listing_read_by_ocr_and_nothing_else():
+    # ADR-099: OCR misreads characters; the reviewer reads them off the page picture, the lines and indentation stay
+    ir = _clean()
+    code = next(b for b in ir["blocks"] if b["kind"] == "code")
+    code["content"]["logical_text"] = "let a = 0×1F;\n  let b = l0;\nconsole.1og(a);\n"
+    fix = {"action": "fix_code", "block_id": code["id"], "text": "let a = 0x1F;\nlet b = 10;\nconsole.log(a);", "reason": "x, 10, log"}
+    assert translate(ir, [fix], "m")[0] == []  # read from a text layer: its characters are the book's
+    code["provenance"]["transforms"].append("ocr")
+    (ov,), rejected = translate(ir, [fix], "m")
+    assert rejected == [] and ov["action"] == "replace_code" and ov["grade"] == "logical_unreviewed"
+    assert ov["logical_text"] == "let a = 0x1F;\n  let b = 10;\nconsole.log(a);\n"
+    apply_overrides(ir, _doc([ov]))
+    assert code["content"]["evidence_grade"] == "logical_unreviewed" and "model_fix" in code["provenance"]["transforms"]
+    assert "reviewer model" in code["content"]["normalization_log"][-1]["detail"]
+    for text in ("let a = 0x1F;\n  let b = 10;\nconsole.log(a);\n",                  # nothing to change
+                 "let a = 0x1F;\nlet b = 10;\nconsole.log(a);\nprocess.exit(0);\nreturn;",  # a rewrite, or another block
+                 "let a = 0x1F; let b = 10;console.log(a)extra"):
+        ok, rejected = translate(ir, [dict(fix, text=text)], "m")
+        assert ok == [] and len(rejected) == 1, text
+    assert model_fixed("ab\ncd\n", "aXd") is None  # would join two lines
+    assert model_fixed("retur x\n", "return x") == ("return x\n", 1)
+
+
+def test_screenshots_that_fail_stop_the_review_with_the_reason(tmp_path, monkeypatch):
+    # seen once in a second look: the command ended in a traceback instead of keeping the corrections and saying so
+    import subprocess
+    import sys
+
+    from techbook import externals
+    from techbook.review import model
+
+    monkeypatch.setattr(externals, "playwright_python", lambda: Path(sys.executable))
+    bad = tmp_path / "shots.py"
+    bad.write_text("import sys\nsys.stderr.write('browser did not start')\nsys.exit(3)\n", encoding="utf-8")
+    monkeypatch.setattr(model, "SHOTS", bad)
+    with pytest.raises(model.ModelReviewError, match="exit 3.*browser did not start"):
+        model._shots(tmp_path / "b.epub", tmp_path, [0])
+    assert not issubclass(model.ModelReviewError, subprocess.CalledProcessError)
+
+
+def test_the_instructions_of_both_model_runs_are_in_the_package():
+    # ADR-089: the reviewer and the second look read their instructions from the package
+    from techbook.review import model
+
+    folder = Path(model.__file__).parent
+    assert "corrections" in (folder / "reviewer.md").read_text(encoding="utf-8")
+    assert '"wrong"' in (folder / "recheck.md").read_text(encoding="utf-8")
+    assert "교정안을 쓸 경로" in model.reviewer_prompt(Path("b"), Path("c.json"))
+
+
+def test_the_review_command_reviews_the_book_in_place_and_puts_it_back_when_it_stops(synthetic_dir, tmp_path, monkeypatch, capsys):
+    import json
+
+    from techbook import cli, exitcodes
+    from techbook.review import model
+
+    pdf, book = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
+    assert cli.main(["convert", str(pdf), "--out", str(book), "--no-epubcheck", "--tables", "native"]) == exitcodes.OK
+    para = next(b for b in json.loads((book / "content.json").read_text(encoding="utf-8"))["ir"]["blocks"] if b["kind"] == "paragraph")
+    monkeypatch.setattr(model, "bundle", lambda b, p, out, pages=None, **_: (out.mkdir(parents=True), {"pages": pages, "out": str(out)})[1])
+
+    def run(work, bundle_dir, result, prompt=None, **_):
+        doc = {"wrong": []} if prompt else {"corrections": [{"action": "set_kind", "block_id": para["id"], "kind": "heading", "reason": "t"}]}
+        result.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setattr(model, "run_reviewer", run)
+    capsys.readouterr()
+    assert cli.main(["model-review", "run", str(book), str(pdf), "--pages", "1"]) == exitcodes.OK
+    said = capsys.readouterr()
+    res = json.loads(said.out)
+    assert (res["pages_counted_from_1"], res["accepted"], res["withdrawn"]) == ([1], 1, 0) and "recheck: 1 pages" in said.err
+    saved = tmp_path / "book.overrides.json"
+    assert [o["action"] for o in json.loads(saved.read_text(encoding="utf-8"))["overrides"]] == ["set_kind"]
+    kept = saved.read_bytes()
+
+    def stops(*a, **kw):
+        raise model.ModelReviewError("the reviewer stopped with an error: not logged in")
+
+    monkeypatch.setattr(model, "run_reviewer", stops)
+    assert cli.main(["model-review", "run", str(book), str(pdf), "--auto", "3"]) == exitcodes.INPUT_FAILURE
+    assert "not logged in" in capsys.readouterr().err and saved.read_bytes() == kept
+
+
+def test_a_reviewer_that_runs_is_ended_with_what_it_started_when_the_review_is_cancelled(tmp_path):
+    # ADR-092: Claude Code is a launcher with a child; both go
+    import sys
+    import threading
+    import time
+
+    from techbook.review import model
+
+    work = tmp_path / "work"
+    (work / "bundle").mkdir(parents=True)
+    beat = tmp_path / "beat.txt"
+    child = tmp_path / "child.py"
+    child.write_text("import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.1)\n", encoding="utf-8")
+    if sys.platform == "win32":
+        claude = tmp_path / "claude.cmd"
+        claude.write_text(f'@"{sys.executable}" "{child}" "{beat}"\r\n', encoding="utf-8")
+    else:
+        claude = tmp_path / "claude"
+        claude.write_text(f'#!/bin/sh\n"{sys.executable}" "{child}" "{beat}"\n', encoding="utf-8")
+        claude.chmod(0o755)
+    cancel = threading.Event()
+    threading.Timer(1.5, cancel.set).start()
+    began = time.monotonic()
+    with pytest.raises(model.ReviewCancelled):
+        model.run_reviewer(work, work / "bundle", work / "corrections.json", claude=claude, cancel=cancel)
+    assert time.monotonic() - began < 30 and beat.stat().st_size > 0  # it ran, and the call came back
+    size = beat.stat().st_size
+    time.sleep(1.0)
+    assert beat.stat().st_size == size  # the child no longer writes
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(model.ReviewCancelled):
+        model.run_reviewer(work, work / "bundle", work / "corrections.json", claude=claude, cancel=cancel)  # not even started
+
+
+def test_the_reviewer_runs_without_command_tools_inside_its_folder(tmp_path, monkeypatch):
+    from techbook.review import model
+
+    work = tmp_path / "review"
+    (work / "bundle").mkdir(parents=True)
+    seen = {}
+
+    class Reviewer:  # the process run_reviewer starts and waits on
+        code, err = 0, ""
+
+        def __init__(self, cmd, cwd, **_):
+            self.returncode = None
+            seen.update(cmd=cmd, cwd=cwd)
+
+        def communicate(self, input=None, timeout=None):
+            seen["prompt"] = input
+            if not self.code:
+                (work / "corrections.json").write_text('{"reviewer": "m", "corrections": [], "unresolved": []}', encoding="utf-8")
+            self.returncode = self.code
+            return "done", self.err
+
+    monkeypatch.setattr(model.subprocess, "Popen", Reviewer)
+    doc = model.run_reviewer(work, work / "bundle", work / "corrections.json", claude=Path("claude"))
+    assert doc["corrections"] == [] and seen["cwd"] == work.resolve()
+    cmd = seen["cmd"]
+    assert "--restricted" in cmd and "--strict-mcp-config" in cmd and "bypassPermissions" not in cmd
+    assert cmd[cmd.index("--tools") + 1:cmd.index("--tools") + 4] == ["Read", "Write", "Glob"]
+    assert str((work / "bundle").resolve()) in seen["prompt"] and "구조 결함" in seen["prompt"]
+    with pytest.raises(model.ModelReviewError):  # the corrections may not lie outside the folder the model can write in
+        model.run_reviewer(work, work / "bundle", tmp_path / "elsewhere.json", claude=Path("claude"))
+    Reviewer.code, Reviewer.err = 1, "not logged in"
+    with pytest.raises(model.ModelReviewError, match="not logged in"):
+        model.run_reviewer(work, work / "bundle", work / "corrections.json", claude=Path("claude"))

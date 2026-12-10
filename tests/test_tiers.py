@@ -108,11 +108,11 @@ def test_kept_by_suggestion_and_the_cli(synthetic_dir, tmp_path):
     folder.mkdir()
     _picture_book(synthetic_dir, folder / "pictures.pdf")
     shutil.copy(synthetic_dir / "mixed.pdf", folder / "sample.pdf")
-    assert main(["convert", str(folder / "sample.pdf"), "--out", str(tmp_path / "s"), "--tables", "native", "--no-epubcheck"]) == 2
+    assert main(["convert", str(folder / "sample.pdf"), "--out", str(tmp_path / "s"), "--tables", "native", "--no-epubcheck", "--strict"]) == 2
     out = tmp_path / "book"
     assert main(["convert", str(folder / "pictures.pdf"), "--out", str(out), "--tables", "native", "--no-epubcheck"]) == 0
     assert (out / "kept-pdf.json").exists() and not list(out.glob("*.epub"))
-    assert main(["convert", str(folder / "pictures.pdf"), "--out", str(out), "--tables", "native", "--no-epubcheck", "--force"]) == 2
+    assert main(["convert", str(folder / "pictures.pdf"), "--out", str(out), "--tables", "native", "--no-epubcheck", "--force"]) == 0
     qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
     assert qa["tier"]["applied"] == 3 and qa["tier"]["suggested"] == 3
     bad = tmp_path / "bad.json"

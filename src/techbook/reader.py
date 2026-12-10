@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
-from techbook import exitcodes, schemas
+from techbook import exitcodes, externals, schemas
 from techbook.preflight import sha256_file
 
 
@@ -51,3 +52,47 @@ def record(out_dir: Path, result_path: Path) -> int:
     tmp.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, status_path)
     return status["exit_code"]
+
+
+LAYOUT = Path(__file__).parent / "review" / "epub_layout.py"  # run with a Playwright Python
+
+
+def check_path(out_dir: Path, engine: str = "chromium") -> Path:
+    """Where the check of one engine is written: Chromium's keeps the name of ADR-087."""
+    return out_dir / ("reader-check.json" if engine == "chromium" else f"reader-check.{engine}.json")
+
+
+def layout_check(out_dir: Path, widths: list[int] | None = None, font_scales: list[float] | None = None,
+                 engine: str = "chromium") -> dict:
+    """Lay the book out in a browser at phone sizes and write what does not fit to
+    ``reader-check.json`` (ADR-087), or with ``engine="webkit"`` to
+    ``reader-check.webkit.json`` (ADR-095). A hint for whoever reads the book on a
+    device: it changes neither the reader axis nor ``verified``."""
+    from techbook.convert import epub_path
+    epub = epub_path(out_dir)
+    if not epub.exists():
+        raise RecordError(f"no EPUB in {out_dir}")
+    py = externals.playwright_python()
+    if not externals.is_file(py):
+        raise RecordError("the check needs a Python with Playwright and Chromium: set TECHBOOK_PLAYWRIGHT_PY "
+                          "(or \"playwright_python\" in ~/.techbook/config.json) to its python executable")
+    target = check_path(out_dir, engine)
+    tmp = target.with_suffix(".tmp")
+    cmd = [str(py), str(LAYOUT), str(epub), str(tmp), "--engine", engine]
+    cmd += [a for w in widths or [] for a in ("--width", str(w))] + [a for s in font_scales or [] for a in ("--font-scale", str(s))]
+    done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        said = done.stderr.strip()
+        if "playwright install" in said:  # the browser is not downloaded
+            raise RecordError(f"Playwright has no {engine} browser: run \"{py} -m playwright install {engine}\"")
+        raise RecordError("the browser check failed: " + (said.splitlines() or ["no message"])[-1])
+    report = json.loads(tmp.read_text(encoding="utf-8"))
+    report["epub_sha256"] = sha256_file(epub)
+    problems = schemas.errors("reader-check", report)
+    if problems:
+        tmp.unlink(missing_ok=True)
+        raise RecordError("the check wrote an invalid report: " + "; ".join(problems[:3]))
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, target)
+    return report

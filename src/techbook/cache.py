@@ -25,6 +25,7 @@ class StageCache:
         self.root = Path(root) if root else None
         self.hits = 0
         self.misses = 0
+        self.unreadable = 0
 
     @staticmethod
     def key(**parts) -> str:
@@ -39,8 +40,16 @@ class StageCache:
             return None
         p = self._path(stage, key)
         if p.exists():
+            try:
+                value = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                # a damaged entry (a disk fault, a file cut by another program) is a miss:
+                # the stage runs again and its put() replaces the entry
+                self.misses += 1
+                self.unreadable += 1
+                return None
             self.hits += 1
-            return json.loads(p.read_text(encoding="utf-8"))
+            return value
         self.misses += 1
         return None
 

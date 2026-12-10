@@ -2,7 +2,7 @@
 
 > 기술서적 PDF를 iPhone에서 읽기 편한 **reflowable EPUB3**로 변환하면서, 코드·표·도식의 정보 손실을 검출하고 통제하는 로컬 우선 도구.
 
-- 상태: **알파, 오픈소스(Apache-2.0)** — 한·일·영 책 약 20권으로 개발. 결정 기록은 [DECISIONS.md](DECISIONS.md) ADR-001~057.
+- 상태: **알파, 오픈소스(Apache-2.0)** — 한·일·영 책 약 20권으로 개발. 결정 기록은 [DECISIONS.md](DECISIONS.md) ADR-001~073.
 - 기준일: 2026-11-23 (JST), v0.2 반영 2026-11-25
 - 핵심 원칙: **원문 정확성 > 누락 방지 > 모바일 가독성 > 변환 속도**
 - 주요 산출물: `<책 이름>.epub`, `content.json`, `qa-report.json`, `review.html`, `run-manifest.json`

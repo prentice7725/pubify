@@ -5,9 +5,12 @@
 
 ``snap`` runs the real conversion pipeline up to the finished IR (native, the table
 hybrid with its cached Docling results, cleanup, front matter, sections) for every
-book in parallel and stores one line per block: page, kind and the first 50
-characters. ``diff`` prints, per book, the change in block counts by kind and the
-pages whose blocks changed. Rendering, EPUBCheck and the round trip are left to the
+book in parallel and stores one line per block: page, kind, the first 50
+characters and a hash of the whole text (a table's cells, a figure's alternative
+text). ``diff`` prints, per book, the change in block counts by kind and the pages
+whose blocks changed; pages where only text past the first 50 characters or inside
+a table changed are listed apart. A snapshot from before the hashes is compared
+without them. Rendering, EPUBCheck and the round trip are left to the
 full batch run before a commit. Snapshots hold book text: keep them out of git.
 """
 from __future__ import annotations
@@ -22,7 +25,7 @@ from pathlib import Path
 
 
 def _blocks(pdf: str, cache_dir: str | None, tables: str) -> tuple[str, list | str]:
-    from techbook.convert import convert
+    from techbook.convert import block_target, convert
 
     with tempfile.TemporaryDirectory(prefix="techbook-quick-") as tmp:
         out = Path(tmp) / "book"
@@ -31,7 +34,8 @@ def _blocks(pdf: str, cache_dir: str | None, tables: str) -> tuple[str, list | s
             return Path(pdf).name, f"failed with exit {code}"
         ir = json.loads((out / "ir.json").read_text(encoding="utf-8"))
     rows = [[b["source_spans"][0]["page_index"], b["kind"],
-             (b["content"].get("text") or b["content"].get("logical_text") or b["content"].get("alt") or "")[:50]] for b in ir["blocks"]]
+             (b["content"].get("text") or b["content"].get("logical_text") or b["content"].get("alt") or "")[:50],
+             block_target(b)["sha256"][:16]] for b in ir["blocks"]]
     return Path(pdf).name, rows
 
 
@@ -56,10 +60,12 @@ def diff(before: Path, after: Path) -> int:
             print(f"{name}: missing or failed in one snapshot")
             changed_books += 1
             continue
+        if any(len(r) < 4 for r in ra + rb):  # a snapshot from before the hashes: compare what both hold
+            ra, rb = [r[:3] for r in ra], [r[:3] for r in rb]
         if ra == rb:
             continue
         changed_books += 1
-        ca, cb = collections.Counter(k for _, k, _ in ra), collections.Counter(k for _, k, _ in rb)
+        ca, cb = collections.Counter(r[1] for r in ra), collections.Counter(r[1] for r in rb)
         delta = {k: cb[k] - ca[k] for k in sorted(set(ca) | set(cb)) if cb[k] != ca[k]}
         pages_a, pages_b = collections.defaultdict(list), collections.defaultdict(list)
         for row in ra:
@@ -67,8 +73,11 @@ def diff(before: Path, after: Path) -> int:
         for row in rb:
             pages_b[row[0]].append(row)
         pages = sorted(p for p in set(pages_a) | set(pages_b) if pages_a[p] != pages_b[p])
+        # pages that look the same by kind and first characters: the change is further in the text
+        deep = [p for p in pages if [r[:3] for r in pages_a[p]] == [r[:3] for r in pages_b[p]]]
         more = " ..." if len(pages) > 40 else ""
-        print(f"{name}: {delta or 'same counts'} pages {pages[:40]}{more}")
+        tail = f"; text only past the first 50 characters or in a table: {deep[:40]}{' ...' if len(deep) > 40 else ''}" if deep else ""
+        print(f"{name}: {delta or 'same counts'} pages {pages[:40]}{more}{tail}")
     print(f"{changed_books} of {len(set(a) | set(b))} books changed")
     return 0
 

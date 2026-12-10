@@ -51,6 +51,20 @@ def test_front_matter_before_first_outline_item(synthetic_dir):
     assert secs[0]["id"] == "sec-front" and secs[0]["block_ids"][0].startswith("p0-")
 
 
+def test_a_bookmark_with_a_dot_after_its_number_starts_at_its_heading():
+    """The bookmark "1.1.2. 자율성" points at the top of the page; the section starts at the
+    heading "1.1.2 자율성" lower on it, not at the tail of the section before."""
+    def blk(bid, kind, text):
+        return {"id": bid, "kind": kind, "source_spans": [{"page_index": 0, "bbox": [0, 0, 1, 1], "order": 0}], "content": {"text": text}}
+
+    ir = {"pages": [{"page_index": 0}],
+          "blocks": [blk("p0-b1", "paragraph", "앞 절의 마지막 문단"), blk("p0-b2", "heading", "1.1.2 자율성"),
+                     blk("p0-b3", "paragraph", "1.1.20 같은 번호로 시작하는 문단"), blk("p0-b4", "heading", "1.2 혜택")]}
+    secs = build_sections(ir, [{"level": 0, "title": "1.1.2. 자율성", "page_index": 0},
+                               {"level": 0, "title": "1.2. 혜택", "page_index": 0}])
+    assert [s["block_ids"] for s in secs] == [["p0-b1"], ["p0-b2", "p0-b3"], ["p0-b4"]]
+
+
 def test_nested_nav_never_skips_levels():
     html = _nested_ol([(0, "A", "a"), (2, "A.1", "b"), (1, "A.2", "c"), (0, "B", "d")])
     assert html.count("<ol>") == html.count("</ol>") == 2
@@ -444,6 +458,42 @@ def test_printed_toc_in_columns_gives_chapters_without_bookmarks(tmp_path):
     assert secs["Quick dishes"]["level"] == 0 and secs["Toast"]["level"] == 1 and secs["Toast"]["parent_id"] == secs["Quick dishes"]["id"]
 
 
+def test_a_toc_that_sets_an_underscore_before_its_page_numbers(tmp_path):
+    """"Prologue _002": the underscore separates the page number, which is no part of the
+    title (KO-HARNESS)."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    pdf = tmp_path / "underscore.pdf"
+    c = canvas.Canvas(str(pdf), pagesize=A4)
+    titles = {2: "Prologue", 3: "Basics", 4: "Fried egg", 5: "Toast"}
+    for pi in range(6):
+        if pi == 1:
+            c.setFont("Helvetica", 14)
+            c.drawString(60, 760, "Contents")
+            c.setFont("Helvetica", 10)
+            for k, (p, t) in enumerate(sorted(titles.items())):
+                c.drawString(60, 700 - 15 * k, f"{t} _{p:03d}")
+        else:
+            c.setFont("Helvetica", 16)
+            c.drawString(60, 760, titles.get(pi, "Simple Recipes"))
+            c.setFont("Helvetica", 10)
+            for k in range(6):
+                c.drawString(60, 720 - 14 * k, f"Line {k} of the text on page {pi}, long enough to read as body text.")
+        c.setFont("Helvetica", 8)
+        c.drawString(290, 30, f"{pi:03d}")
+        c.showPage()
+    c.save()
+    out = tmp_path / "u"
+    convert(pdf, out, tables="native")
+    ir = json.loads((out / "content.json").read_text(encoding="utf-8"))["ir"]
+    entries = {b["content"]["text"]: b["content"] for b in ir["blocks"] if "toc" in b["content"]}
+    assert entries["Prologue"]["toc"] == {"label": "002", "target_page": 2}
+    assert entries["Fried egg"]["toc"] == {"label": "004", "target_page": 4}
+    qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
+    assert not [f for f in qa["preservation"]["findings"] if f["rule"] == "preserve.link_target"]
+
+
 def test_toc_columns_versus_deep_indent():
     """Two columns are read one at a time; sections indented deep under long chapter
     titles stay in book order (KO-GO, KO-PHP)."""
@@ -730,6 +780,20 @@ def test_quickcheck_snapshot_and_diff(synthetic_dir, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "mixed.pdf:" in out and "text_mixed.pdf:" not in out and "1 of 2 books changed" in out
 
+    # a change past the first 50 characters (or inside a table) shows only in the hash
+    row = next(r for r in snap["text_mixed.pdf"] if r[1] == "paragraph")
+    page, deep = row[0], [list(r) for r in snap["text_mixed.pdf"]]
+    deep[snap["text_mixed.pdf"].index(row)][3] = "0" * 16
+    b.write_text(json.dumps(dict(snap, **{"text_mixed.pdf": deep}), ensure_ascii=False), encoding="utf-8")
+    quickcheck.main(["diff", str(a), str(b)])
+    out = capsys.readouterr().out
+    assert f"text_mixed.pdf: same counts pages [{page}]; text only past the first 50 characters or in a table: [{page}]" in out
+    # a snapshot from before the hashes is compared by what it holds
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({k: [r[:3] for r in v] for k, v in snap.items()}, ensure_ascii=False), encoding="utf-8")
+    quickcheck.main(["diff", str(old), str(b)])
+    assert "0 of 2 books changed" in capsys.readouterr().out
+
 
 def test_toc_entries_run_in_on_one_line_are_split():
     """KO-AGENTOPS 7쪽: "3.1.1 LangChain 45 / 3.1.2 LlamaIndex 46" holds two entries,
@@ -774,3 +838,25 @@ def test_a_toc_with_described_entries_and_page_numbers_far_right():
     row.add(153, "SCP-049", [153, 245, 240, 262])
     row.add(397, "138", [397, 245, 429, 262])
     assert len(_split_columns(row)) == 1
+
+
+def test_running_foot_without_a_digit_read_as_a_footnote_becomes_artifact():
+    # ADR-081: a chapter title under the text is small print, so the engine reads it as a footnote
+    from techbook.cleanup import running_furniture
+    pages = [{"page_index": i, "canonical_width": 600, "canonical_height": 800} for i in range(3)]
+    blocks = [_blk(f"p{i}-b1", "footnote", i, [300, 760, 480, 770], text="Chapter title in the foot") for i in range(3)]
+    blocks.append(_blk("p0-b2", "footnote", 0, [90, 740, 500, 752], text="1 a real footnote on one page"))
+    blocks.append(_blk("p1-b2", "footnote", 1, [90, 740, 500, 752], text="1 a real footnote on one page"))
+    ir = {"pages": pages, "blocks": blocks}
+    assert running_furniture(ir) == 3
+    assert [b["kind"] for b in ir["blocks"]] == ["page_artifact"] * 3 + ["footnote"] * 2
+
+
+def test_small_print_on_pages_without_a_note_is_not_joined():
+    # ADR-081: labels under a figure are no footnote cut by the page end
+    from techbook.cleanup import join_footnotes_across_pages
+    ir = {"blocks": [
+        _blk("p0-b1", "footnote", 0, [85, 500, 400, 520], text="a label under a figure"),
+        _blk("p1-b1", "footnote", 1, [85, 500, 400, 520], text="another label on the next page"),
+    ]}
+    assert join_footnotes_across_pages(ir) == 0 and len(ir["blocks"]) == 2

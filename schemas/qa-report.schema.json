@@ -169,6 +169,7 @@
         "code_in_figures": {"type": "integer", "minimum": 0},
         "code_frames_dropped": {"type": "integer", "minimum": 0},
         "joined_across_pages": {"type": "integer", "minimum": 0},
+        "code_joined_across_pages": {"type": "integer", "minimum": 0},
         "footnotes_joined_across_pages": {"type": "integer", "minimum": 0},
         "captions_across_pages": {"type": "integer", "minimum": 0},
         "figure_side_parts": {"type": "integer", "minimum": 0},
@@ -180,6 +181,14 @@
         "break_hyphens_kept": {"type": "integer", "minimum": 0},
         "footnote_refs_unmatched": {"type": "integer", "minimum": 0},
         "footnotes_found_by_reference": {"type": "integer", "minimum": 0},
+        "superscripts": {"type": "integer", "minimum": 0, "description": "ADR-085: exponents written as sup."},
+        "subscripts": {"type": "integer", "minimum": 0, "description": "ADR-085: indices written as sub."},
+        "scripts_not_found": {"type": "integer", "minimum": 0, "description": "ADR-085: marked exponents or indices not found again in the finished text."},
+        "xrefs_linked": {"type": "integer", "minimum": 0, "description": "ADR-083: references to a chapter or numbered section that became links."},
+        "xrefs_without_target": {"type": "integer", "minimum": 0, "description": "ADR-083: such references whose number no section of the book carries, or two do."},
+        "caption_refs_linked": {"type": "integer", "minimum": 0, "description": "ADR-094: references to a numbered figure, table or listing that became links."},
+        "caption_refs_without_target": {"type": "integer", "minimum": 0, "description": "ADR-094: such references whose label and number no caption of the book starts with, or two do."},
+        "small_print_not_footnotes": {"type": "integer", "minimum": 0, "description": "ADR-081: small print under the text that was read as a footnote and is no note; emitted as a paragraph."},
         "chars_mapped": {"type": "integer", "minimum": 0},
         "running_furniture": {"type": "integer", "minimum": 0}, "diagrams_assembled": {"type": "integer", "minimum": 0}
       }
@@ -258,6 +267,56 @@
       }
     },
     "tier": {"$ref": "kept-pdf.schema.json#/$defs/tier", "description": "ADR-027: the book's tier and how it was decided."},
+    "overrides_held": {
+      "description": "ADR-075: corrections of the overrides file that were not applied, because the block they name is gone or is not the block they were written for (absent: none).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["override_id", "block_id", "action", "reason"],
+        "additionalProperties": false,
+        "properties": {"override_id": {"type": "string"}, "block_id": {"type": "string"}, "action": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    },
+    "build": {
+      "description": "ADR-074: what the conversion was asked for (null: not given), so a rebuild from the review page or the model review builds the same book. Pages, writer and table mode are in pages, writer and tables_hybrid.mode.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": ["string", "null"]},
+        "authors": {"type": ["array", "null"], "items": {"type": "string"}},
+        "profile": {"type": ["string", "null"], "description": "A built-in profile name or the full path of a profile file."},
+        "tier": {"enum": [1, 2, 3, null]},
+        "tiers_file": {"type": ["string", "null"]},
+        "ocr": {"enum": ["ko", "ja", "en", null], "description": "ADR-086: the language pages without a text layer were read in."}
+      }
+    },
+    "ocr": {
+      "description": "ADR-086 (FR-023): pages without a text layer that were read by the local OCR engine (absent: OCR was not asked for).",
+      "type": "object",
+      "required": ["engine", "version", "model", "language", "pages"],
+      "additionalProperties": false,
+      "properties": {
+        "engine": {"type": "string"},
+        "version": {"type": "string"},
+        "model": {"type": "string"},
+        "language": {"enum": ["ko", "ja", "en"]},
+        "pages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["page_index", "lines", "chars", "mean_score", "low_lines"],
+            "additionalProperties": false,
+            "properties": {
+              "page_index": {"$ref": "common.schema.json#/$defs/page_index"},
+              "lines": {"type": "integer", "minimum": 0},
+              "chars": {"type": "integer", "minimum": 0},
+              "mean_score": {"type": "number", "minimum": 0, "maximum": 1},
+              "low_lines": {"type": "integer", "minimum": 0, "description": "Lines read with a score under 0.8."}
+            }
+          }
+        }
+      }
+    },
     "restyled": {
       "description": "FR-022: set when the EPUB was rebuilt from the stored IR without extracting again.",
       "type": "object",

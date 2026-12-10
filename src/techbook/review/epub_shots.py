@@ -3,10 +3,11 @@
 For each source page N, every spine document holding elements with
 ``data-source-page="N"`` is opened at phone width and the region covering those
 elements is captured (``epub_N.png``, then ``epub_N-1.png`` ... when the page
-starts a new chapter; ``side_by_side.stack_parts`` joins them). Used with ``bench/side_by_side.py`` to put the original
-page and the reflowed result next to each other for review (F-25).
+starts a new chapter; ``techbook.review.model.stack_parts`` joins them). The model
+review and ``bench/side_by_side.py`` put the original page and the reflowed result next
+to each other with it (F-25). Run by a Python that has Playwright, not the package's:
 
-    <playwright-python> bench/epub_page_shots.py EPUB OUT_DIR PAGE [PAGE ...]
+    <playwright-python> src/techbook/review/epub_shots.py EPUB OUT_DIR PAGE [PAGE ...]
         [--label] [--font-scale 1.5] [--suffix _large]
 
 ``--label`` writes each block's id above it in small red type, so a reviewer can

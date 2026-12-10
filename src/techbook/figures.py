@@ -93,8 +93,13 @@ def _page(ir: dict, pi: int, blocks: list[dict], groups: list, geom: dict, body_
         # title in display type is not a label); a few words in small type may stack over
         # more lines ("다운스트림 / = 의존성"), display type has far wider letters
         stacked = len(text) <= 20 and (y1 - y0) <= 4 * body_h and (x1 - x0) / max(len(text), 1) <= 1.2 * body_h
-        return (b["kind"] in _TEXT and not is_caption(b) and 0 < len(text) <= LABEL_CHARS and (x1 - x0) < 0.5 * body_w
-                and ((y1 - y0) <= 2.6 * body_h or stacked))
+        # labels far apart on one baseline read as one line ("kubectl  EKS  AWS IAM" under
+        # three icons, BK-B 33쪽): wide, but at least two line heights per letter (ADR-060)
+        spread = (y1 - y0) <= 1.6 * body_h and (x1 - x0) >= 2 * (y1 - y0) * len(text.replace(" ", ""))
+        # a few words stacked in a narrow box ("RBAC / (Role-Based / Access Control)")
+        narrow = (x1 - x0) < 0.2 * body_w and (y1 - y0) <= 4 * body_h
+        return (b["kind"] in _TEXT and not is_caption(b) and 0 < len(text) <= LABEL_CHARS and ((x1 - x0) < 0.5 * body_w or spread)
+                and ((y1 - y0) <= 2.6 * body_h or stacked or narrow))
 
     def is_furniture_label(b):
         # a label at the top of a page read as a running header: short words, not a number

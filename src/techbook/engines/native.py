@@ -22,6 +22,7 @@ import math
 import re
 import statistics
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from techbook.preflight import sha256_file
 ENGINE = "native"
 
 _MONO_NAME = re.compile(
-    r"courier|mono|consol|menlo|inconsolata|code|typewriter|lucida ?console|andale|cousine|d2 ?coding|osaka.?mono"
+    r"courier|mono|consol|menlo|inconsolata|cod(?:e|ing)|typewriter|lucida ?console|andale|cousine|d2 ?coding|osaka.?mono"
     r"|sarasa|[-_ ]fixed|mplus-?[12]mn?(?![a-z])",  # M+ 1m / 1mn / 2m (Pro Git's code face)
     re.IGNORECASE,
 )
@@ -57,7 +58,10 @@ _SENTENCE_END = re.compile(r"[.!?。！？:：」』)）\"”’]\s*(\d{1,3}\)?)
 _FULL_STOP = re.compile(r"[.!?。！？][\"”’」』)）]?\s*(\d{1,3})?\s*$")
 BREAK_HYPHEN = "­"  # stands for a hyphen at a line break until cleanup decides on it
 BREAK_HYPHEN_END = re.compile(r"[A-Za-z]-$")
+# normalization_log details of a command box cut by the page end (ADR-071); cleanup reads them
+OPEN_BOX = {"bottom": "command box runs on past the page end", "top": "command box continues from the previous page"}
 _NOTE_REF_KINDS = ("paragraph", "list", "heading", "callout", "reference", "caption")  # text that may carry a footnote reference
+NOTE_SYMBOLS = "◆◇*†‡※"  # a reference printed as a mark, not a number ("빙정석◆", "철반석◆◆"; ADR-082)
 _FOOTNOTE_START = re.compile(r"^\s*(\d{1,3}\)\s*\S|\d{1,3}\.?\s+\S|[*†‡]\s*\S)")
 _SECTION_HEAD = re.compile(r"^\d{1,2}(\.\d{1,2}){1,3}[\s　]+\S")
 _STATEMENT_END = re.compile(r"(。|다\.)\s*$")
@@ -172,6 +176,24 @@ _ICON_FONT = re.compile(r"fontawesome|font ?awesome", re.IGNORECASE)
 _ICON_GLYPHS = {"\uf05a": "\u2139", "\uf0eb": "\U0001f4a1", "\uf071": "\u26a0", "\uf06a": "\u2757", "\uf06d": "\U0001f525"}
 
 
+UNREADABLE_SHARE, UNREADABLE_HARD, UNREADABLE_MIN = 0.4, 0.05, 40
+
+
+def _unreadable_layer(lines: list[Line]) -> bool:
+    """Whether the text layer of a page cannot be read back: its font maps glyphs to
+    characters that are not the printed ones (ADR-088). Such text is partly unmapped
+    (U+FFFD, private-use slots) and partly letters of scripts the book is not in (rare
+    Han of Extension A, Indic and other letters). A page counts when those are 40% or
+    more of its characters and the unmapped ones alone 5% or more, so a book that is in
+    one of those scripts does not."""
+    chars = [c.ch for ln in lines for c in ln.chars if not c.ch.isspace()]
+    if len(chars) < UNREADABLE_MIN:
+        return False
+    hard = sum(1 for ch in chars if ch == "�" or unicodedata.category(ch) == "Co")
+    odd = sum(1 for ch in chars if 0x0500 <= ord(ch) <= 0x1FFF or 0xA000 <= ord(ch) <= 0xABFF or 0x3400 <= ord(ch) <= 0x4DBF)
+    return hard >= UNREADABLE_HARD * len(chars) and hard + odd >= UNREADABLE_SHARE * len(chars)
+
+
 def _page_lines(textpage) -> list[Line]:
     raw = textpage.raw
     n = textpage.count_chars()
@@ -206,6 +228,10 @@ def _page_lines(textpage) -> list[Line]:
             pending_space = True
             continue
         pdfium_c.FPDFText_GetCharBox(raw, i, l, r, b, t)
+        if ch.isdigit() and abs(r.value - l.value) <= 0.3 and abs(t.value - b.value) <= 0.3:
+            # a digit with no extent is not printed: the hidden running number of a note
+            # whose reference is printed as a mark ("빙정석◆" + "13" at size 0; ADR-082)
+            continue
         pdfium_c.FPDFText_GetCharOrigin(raw, i, x, y)
         # FPDFText_GetFontSize returns the nominal size, which is 1.0 when the text
         # matrix carries the scale; the loose box height is the rendered size.
@@ -227,7 +253,9 @@ def _page_lines(textpage) -> list[Line]:
         cur.append(c)
         cur_raw.append(ch)
     flush()
-    return _rejoin_raised_marks(lines)
+    lines = _rejoin_raised_marks(lines)
+    _mark_fixed_by_width(lines)
+    return lines
 
 
 def _superscript(c: Char, base: float, big: float) -> bool:
@@ -262,6 +290,9 @@ def _rejoin_raised_marks(lines: list[Line]) -> list[Line]:
     def starts_raised(ln: Line, prev: Line) -> bool:
         head = [c for c in ln.chars if not c.ch.isspace()][:3]
         n = next((j for j in range(len(head), 0, -1) if all(c.ch.isdigit() for c in head[:j])), 0)
+        # a reference mark ("◆", "◆◆") starting the piece is small as well as raised (ADR-082)
+        n = n or next((j for j in range(len(head), 0, -1)
+                       if all(c.ch in NOTE_SYMBOLS and c.size < 0.8 * big(prev) for c in head[:j])), 0)
         return 0 < n < len(ln.chars) and all(_superscript(c, body_base(prev), big(prev)) for c in head[:n])
 
     out: list[Line] = []
@@ -297,6 +328,48 @@ def _advances(line: Line) -> list[float]:
     return out
 
 
+_NARROW = set("iljtfrI")
+
+
+def _mark_fixed_by_width(lines: list[Line]) -> None:
+    """A font whose letters all advance the same width is monospace, whatever its name
+    or flags say (ADR-061: NanumGothicCoding has neither). Per font on the page, the
+    advances of touching ASCII letters (no space between, same line) are measured
+    within their line: narrow letters ("i", "l", "t") step as far as the others ("e",
+    "m") only in a monospace face. Each line's steps are taken relative to that line's
+    median step, as a book may squeeze some lines of a listing (BK-B: 0.46 and 0.5 of
+    the size on one page). Tabular digits alone prove nothing, so the sample must hold
+    narrow letters and other letters, three of each. The page's glyphs in such a font
+    are marked fixed."""
+    steps: dict[str, list[tuple[str, float]]] = {}
+    for ln in lines:
+        per_font: dict[str, list[tuple[str, float]]] = {}
+        for a, b_ in zip(ln.chars, ln.chars[1:]):
+            if (a.font and a.font == b_.font and not a.fixed and a.ch.isascii() and b_.ch.isascii()
+                    and a.ch.isprintable() and not a.ch.isspace() and not b_.ch.isspace()
+                    and not b_.space_before and b_.ox > a.ox):
+                per_font.setdefault(a.font, []).append((a.ch, b_.ox - a.ox))
+        for font, sample in per_font.items():
+            if len(sample) < 4:
+                continue  # a word or two: its own median would make it look even
+            mid = statistics.median(w for _, w in sample)
+            steps.setdefault(font, []).extend((ch, w / mid) for ch, w in sample)
+    fixed = set()
+    for font, sample in steps.items():
+        narrow = [w for ch, w in sample if ch in _NARROW]
+        wide = [w for ch, w in sample if ch.isalpha() and ch not in _NARROW]
+        if len(sample) < 8 or len(narrow) < 3 or len(wide) < 3:  # one "ISBN" set at an even pitch proves nothing
+            continue
+        ws = sorted(w for _, w in sample)
+        if ws[-1 - len(ws) // 10] - ws[len(ws) // 10] <= 0.06 and abs(statistics.median(narrow) - statistics.median(wide)) <= 0.06:
+            fixed.add(font)
+    if fixed:
+        for ln in lines:
+            for c in ln.chars:
+                if c.font in fixed:
+                    c.fixed = True
+
+
 def _code_like_font(line: Line) -> bool:
     """Lines with named fonts may join code only if they are mostly in a monospace font."""
     if not all(c.font for c in line.chars):
@@ -311,13 +384,28 @@ def _grid_unit(adv: list[float]) -> float | None:
     Text layers often omit space glyphs, so consecutive glyphs are 1, 2, 3...
     cells apart; the median would mix those. The unit is the median of the
     smallest cluster of advances instead.
+
+    Some coding faces set a few glyphs narrower than the cell ("<", "," and ">" at 3/4
+    of it, ADR-066): their small cluster divides nothing else. The unit is the smallest
+    cluster that at least half of the advances are whole multiples of (within 6 % of a
+    cell, as monospace advances are; a proportional face keeps the smallest cluster).
     """
-    adv = [a for a in adv if a > 0]
+    adv = sorted(a for a in adv if a > 0)
     if not adv:
         return None
-    m = min(adv)
-    small = [a for a in adv if a <= 1.3 * m]
-    return statistics.median(small) if len(small) >= 2 else None
+    clusters, k = [], 0
+    while k < len(adv):
+        j = k
+        while j < len(adv) and adv[j] <= 1.3 * adv[k]:
+            j += 1
+        clusters.append(adv[k:j])
+        k = j
+    for cl in clusters:
+        u = statistics.median(cl)
+        if sum(1 for a in adv if round(a / u) >= 1 and abs(a / u - round(a / u)) <= 0.06) >= 0.5 * len(adv):
+            # one advance alone does not show the cell ("6 -> 2": 2, 1, 2 cells)
+            return u if len(cl) >= 2 else None
+    return statistics.median(clusters[0]) if len(clusters[0]) >= 2 else None
 
 
 def _cell_width(line: Line) -> float | None:
@@ -334,7 +422,14 @@ def _is_mono(line: Line) -> bool:
     if all(c.font for c in line.chars):
         return False  # every glyph has a named font: trust the names (inline code in prose stays prose)
     # Fall back to glyph geometry (Type3 fonts have no name; some books set code in
-    # fonts whose name or flags do not say monospace).
+    # fonts whose name or flags do not say monospace). A line mostly of full-width
+    # letters is no evidence: Japanese fonts set kana, kanji and their half-width Latin
+    # on a grid too ("このPodではS3のAPIが実行できます。", ADR-072). A comment of a listing
+    # ("# 通信経路の設定", "18: # ひとつ以上の…") keeps the evidence of its grid.
+    ink = [c for c in line.chars if not c.ch.isspace()]
+    if (sum(1 for c in ink if unicodedata.east_asian_width(c.ch) in ("W", "F")) > 0.5 * len(ink)
+            and not re.match(r"\s*(\d+[:.]?\s*)?(#|//|/\*|--|;|\*)", line.text)):
+        return False
     adv = _advances(line)
     if len(adv) < 5:
         return False
@@ -431,7 +526,12 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
         for c in row:
             pos = (c.ox - left) / cw
             if c.ch.isascii() and abs(pos - round(pos)) > 0.35:
-                off_grid += 1
+                # a narrow glyph earlier on the line ("<" in some coding faces, ADR-066)
+                # shifts what follows by part of a cell; a glyph that still steps whole
+                # cells (or that narrow glyph's 3/4 cell) from its ASCII neighbour is on the grid
+                step = (c.ox - prev.ox) / cw if prev is not None and prev.ch.isascii() else None
+                if step is None or abs(step - round(step)) > 0.3:
+                    off_grid += 1
             if prev is None:
                 n_sp = int(round(pos))  # indentation from the block's left edge
             else:
@@ -635,6 +735,32 @@ def _plain_picture(page, box, max_spread: float = 15.0) -> bool:
     return seen
 
 
+def _join_tiles(boxes: list[tuple], page_area: float) -> list[tuple]:
+    """Images stacked edge to edge with the same left and right edges, together half the
+    page or more, are one picture cut into bands: a page background set as nine strips
+    (ADR-068) is then a page-sized picture, which the background rules know."""
+    rest = sorted(boxes, key=lambda bx: (round(bx[0]), round(bx[2]), bx[1]))
+    out: list[tuple] = []
+    joined = False
+    while rest:
+        run = [rest.pop(0)]
+        k = 0
+        while k < len(rest):
+            o, last = rest[k], run[-1]
+            if abs(o[0] - last[0]) <= 1 and abs(o[2] - last[2]) <= 1 and abs(o[1] - last[3]) <= 1:
+                run.append(rest.pop(k))
+                k = 0
+            else:
+                k += 1
+        u = (min(bx[0] for bx in run), min(bx[1] for bx in run), max(bx[2] for bx in run), max(bx[3] for bx in run))
+        if len(run) >= 2 and (u[2] - u[0]) * (u[3] - u[1]) >= 0.5 * page_area:
+            out.append(u)
+            joined = True
+        else:
+            out += run
+    return out if joined else boxes  # nothing joined: the order of the page stays
+
+
 def _page_images(page, page_area: float) -> list[tuple]:
     out = []
     crop = crop_box(page)
@@ -645,6 +771,7 @@ def _page_images(page, page_area: float) -> list[tuple]:
                 continue
             if (r - l) * (t - b) >= 0.015 * page_area:
                 out.append((l, b, r, t))
+    out = _join_tiles(out, page_area)
     # A photo laid over the bottom of a larger one (a row of step photos over the foot
     # of the dish photo) ends the larger one: it is cut at the top of the photo on it.
     res = []
@@ -909,6 +1036,70 @@ def _tables(h: list[tuple], v: list[tuple], shapes: list[tuple] = (), pictures: 
     return tables
 
 
+_SEEN_TABLE_FILLED = 0.4  # of the cells of a table seen on a scan hold text
+_STACK_GAP, _STACK_STEP = 60.0, 2.5  # the first two rules of a table, in points; a later row, in rows so far
+
+
+def _columns_down(h: list[tuple], v: list[tuple], lines: list) -> list[tuple]:
+    """Rules down the page for the tables of a scanned page (ADR-097). Such a table is
+    often ruled across only: its columns show in the filled head row, or as a faint
+    dotted rule that the picture gives in part, and nothing runs down its sides. Rules
+    of one length under each other get the two sides; and where three rules or more run
+    across the whole of a ruled block, a column edge seen anywhere in it holds from its
+    top rule to its bottom rule when no character of the page lies across it. Returns
+    the rules to add."""
+    out = []
+    chars = [c.box for ln in lines for c in ln.chars]
+    # rules of one length under each other, with no rule down the sides to hold them
+    # together as one block: three or more get their two sides. The rows of a table are
+    # of like height: a rule much further down than the rows so far (the box of a note
+    # under the table) is not of it.
+    stack: list[tuple] = []
+    for s_ in sorted(h, key=lambda s_: -s_[1]) + [None]:
+        if s_ is not None and stack and abs(s_[0] - stack[-1][0]) <= 3 and abs(s_[2] - stack[-1][2]) <= 3:
+            gaps = [a[1] - b[3] for a, b in zip(stack, stack[1:]) if a[1] - b[3] > 3]
+            if stack[-1][1] - s_[3] <= (_STACK_STEP * max(gaps) if gaps else _STACK_GAP):
+                stack.append(s_)
+                continue
+        if len(stack) >= 3:
+            l_, r_, b_, t_ = stack[0][0], stack[0][2], stack[-1][1], stack[0][3]
+            out += [(l_ - 0.3, b_, l_ + 0.3, t_), (r_ - 0.3, b_, r_ + 0.3, t_)]
+        stack = [s_] if s_ is not None and s_[2] - s_[0] >= 40 else []
+    v = v + out
+    for box, _ in _cluster(h + v, pad=3.0):
+        width = box[2] - box[0]
+        ys = sorted({round((s_[1] + s_[3]) / 2) for s_ in h if _contains(box, s_)}, reverse=True)
+        full = [y for y in ys if _run([(s_[0], s_[2]) for s_ in h if _contains(box, s_) and abs((s_[1] + s_[3]) / 2 - y) <= 1.5]) >= 0.9 * width]
+        full = [y for i, y in enumerate(full) if i == 0 or full[i - 1] - y > 3]
+        if len(full) < 3:
+            continue
+        top, bottom = full[0], full[-1]
+        xs = sorted({round((s_[0] + s_[2]) / 2) for s_ in v if _contains(box, s_)})
+        for i, x in enumerate(xs):
+            if i and x - xs[i - 1] <= 3:
+                continue
+            if _run([(s_[1], s_[3]) for s_ in v if _contains(box, s_) and abs((s_[0] + s_[2]) / 2 - x) <= 1.5]) >= 0.9 * (top - bottom):
+                continue
+            if not any(cb[0] < x - 1 and cb[2] > x + 1 and bottom < (cb[1] + cb[3]) / 2 < top for cb in chars):
+                out.append((x - 0.3, bottom, x + 0.3, top))
+    return out
+
+
+def _split_across(ln: Line, boxes: list) -> list[Line] | None:
+    """A line the text layer reads across two ruled boxes side by side ("파드 파드 파드"
+    under two diagram panels, BK-B 33쪽) is one line per box, so each box keeps its own
+    text (ADR-060). None when the line is in at most one box, or runs outside them (a
+    label between two panels stays with the line it was read in)."""
+    keys = [next((k for k, bx in enumerate(boxes) if _center_in(bx, c.box)), -1) for c in ln.chars]
+    if -1 in keys or len(set(keys)) < 2:
+        return None
+    parts: dict[int, list[Char]] = {}
+    for k, c in zip(keys, ln.chars):
+        parts.setdefault(k, []).append(c)
+    return [Line(cs, "".join((" " if c.space_before and j else "") + c.ch for j, c in enumerate(cs)))
+            for cs in sorted(parts.values(), key=lambda cs: min(c.ox for c in cs))]
+
+
 def _run(spans: list[tuple[float, float]], gap: float = 2.0) -> float:
     """Length of the longest stretch the spans cover, joined across gaps up to ``gap``."""
     best, cur = 0.0, None
@@ -924,7 +1115,105 @@ def _run(spans: list[tuple[float, float]], gap: float = 2.0) -> float:
 # --------------------------------------------------------------------------- page
 
 
-def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, body_hint: float | None = None) -> list[Region]:
+_PROMPT = re.compile(r"^(\$|#|>|PS>)\s")
+
+
+def _face(ln: Line):
+    return Counter(c.font for c in ln.chars).most_common(1)[0][0], round(ln.size, 1)
+
+
+def _command_boxes(lines: list[Line], h: list, pw: float, body_hint: float | None) -> tuple[dict, list]:
+    """Command boxes on a page: lines between two full-width rules that read as shell input.
+
+    Returns ``({"pairs": [(lines, container, None)], "bottom"/"top": (lines, container, rule)},
+    rules used by the pairs)``. A command with its output may run to 40 lines (ADR-070) when
+    every line is set in the face of the command: a listing and the prose after it are not
+    one box. "bottom" is a box cut by the page end, its upper rule the lowest unpaired rule
+    with the command below it; "top" is the rest of such a box, the lines above the highest
+    unpaired rule (ADR-071). Each part is a run of lines in one face from the rule to the
+    page's edge of text. The caller keeps a part only when the neighbouring page has the
+    other one.
+    """
+    out: dict = {"pairs": []}
+    used: list = []
+    body_size = max((ln.size for ln in lines), default=10)
+    rules = sorted([ln for ln in h if (ln[2] - ln[0]) >= 0.5 * pw], key=lambda s_: -s_[1])
+    taken: set[int] = set()
+    for upper, lower in zip(rules, rules[1:]):
+        gap = upper[1] - lower[3]
+        if gap <= 0 or gap > 40 * body_size * 1.6:
+            continue
+        between = [ln for ln in lines if id(ln) not in taken and lower[3] < (ln.box[1] + ln.box[3]) / 2 < upper[1]
+                   and ln.box[0] >= min(upper[0], lower[0]) - 2 and ln.box[2] <= max(upper[2], lower[2]) + 2]
+        if between and gap > 8 * body_size * 1.6 and (
+                len({_face(ln) for ln in between}) > 1
+                or any(lower[3] < (ln.box[1] + ln.box[3]) / 2 < upper[1] and ln not in between for ln in lines)):
+            continue  # a tall box holds nothing but its own lines
+        # every command starts with a prompt; a wrapped command continues on lines
+        # without one (calibre narrows the measure, F-29)
+        if between and _PROMPT.match(between[0].text) and all(
+                _PROMPT.match(ln.text) or not ln.text.startswith(("#", ">")) for ln in between):
+            out["pairs"].append((between, (min(upper[0], lower[0]), lower[1], max(upper[2], lower[2]), upper[3]), None))
+            taken.update(id(ln) for ln in between)
+            used += [upper, lower]
+
+    def run_from(seq):  # adjacent lines in one face, from the rule outward; one blank line may lie inside
+        run: list[Line] = []
+        for ln in seq:
+            if run and (abs(run[-1].baseline - ln.baseline) > 2.4 * run[-1].size or _face(ln) != _face(run[0])):
+                break
+            run.append(ln)
+        return run
+
+    unpaired = [r for r in rules if r not in used]
+    for rule, side in ((unpaired[-1], "bottom"), (unpaired[0], "top")) if unpaired else ():
+        near = [ln for ln in lines if id(ln) not in taken and ln.box[0] >= rule[0] - 2 and ln.box[2] <= rule[2] + 2
+                and ((ln.box[1] + ln.box[3]) / 2 < rule[1] if side == "bottom" else (ln.box[1] + ln.box[3]) / 2 > rule[3])]
+        near.sort(key=lambda ln: -ln.baseline if side == "bottom" else ln.baseline)
+        run = run_from(near)
+        if not run:
+            continue
+        sz = run[0].size  # line boxes are no measure: "..." is 2pt tall, "NAME" 11pt
+        gap = rule[1] - run[0].box[3] if side == "bottom" else run[0].box[1] - rule[3]
+        rest = near[len(run):]
+        if gap > 2 * sz or (rest and abs(run[-1].baseline - rest[0].baseline) < 2.5 * sz):
+            continue  # the run does not reach the page's edge of text: more prose follows
+        if not all(_PROMPT.match(ln.text) or not ln.text.startswith(("#", ">")) for ln in run):
+            continue
+        if side == "bottom" and not _PROMPT.match(run[0].text):
+            continue
+        if side == "top" and not (all(_is_mono(ln) for ln in run) or (body_hint and abs(sz - body_hint) > 0.06 * body_hint)):
+            continue  # without a prompt to go by, the rest of a box is set apart from the body text
+        if side == "bottom":
+            out[side] = (run, (rule[0], min(ln.box[1] for ln in run), rule[2], rule[3]), rule)
+        else:
+            out[side] = (run, (rule[0], rule[1], rule[2], max(ln.box[3] for ln in run)), rule)
+        taken.update(id(ln) for ln in run)
+    return out, used
+
+
+def _open_box_on(pdf, pi: int, side: str, body_hint: float | None) -> bool:
+    """Whether page ``pi`` holds the ``side`` part of a command box cut by a page end.
+
+    Read from the PDF itself, so a page is classified alike in any page range.
+    """
+    if pi < 0 or pi >= len(pdf):
+        return False
+    page = pdf[pi]
+    l0, b0, r0, t0 = crop_box(page)
+    tp = page.get_textpage()
+    try:
+        lines = _page_lines(tp)
+    finally:
+        tp.close()
+    lines = [ln for ln in lines if l0 <= (ln.box[0] + ln.box[2]) / 2 <= r0 and b0 <= (ln.box[1] + ln.box[3]) / 2 <= t0
+             and sum(ch.rotated for ch in ln.chars) <= 0.5 * len(ln.chars)]
+    h = _page_paths(page)[0]
+    return side in _command_boxes(lines, h, r0 - l0, body_hint)[0]
+
+
+def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, body_hint: float | None = None,
+                   scan_pictures: list[tuple] | None = None, scan_rules: tuple[list, list] | None = None) -> list[Region]:
     l0, b0, r0, t0 = crop_box(page)
     pw, ph = r0 - l0, t0 - b0
     page_area = pw * ph
@@ -939,6 +1228,12 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     lines = list(remaining)
 
     h, v, other, rects = _page_paths(page)
+    seen_rules = False
+    if scan_rules and not (h or v):
+        # a scan has no drawn paths: its rules are the ones seen in the page picture
+        h, v = list(scan_rules[0]), list(scan_rules[1])
+        v += _columns_down(h, v, lines)
+        seen_rules = True
     frames = _frames(h, v)
     # cells of a ruled table set in a monospace face ("git config --global core.editor …",
     # Pro Git 484쪽) are table text, not code
@@ -955,26 +1250,28 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     labels_for_code: list[tuple[Line, int]] = []  # (label line, index of the code region it names)
 
     # 0) Command boxes: lines between two full-width rules that read as shell input
-    #    ("$ terraform plan") are code even when set in a proportional font.
-    rules = sorted([ln for ln in h if (ln[2] - ln[0]) >= 0.5 * pw], key=lambda s_: -s_[1])
-    for upper, lower in zip(rules, rules[1:]):
-        gap = upper[1] - lower[3]
-        if gap <= 0 or gap > 8 * max((ln.size for ln in lines), default=10) * 1.6:
-            continue
-        between = [ln for ln in remaining if lower[3] < (ln.box[1] + ln.box[3]) / 2 < upper[1]
-                   and ln.box[0] >= min(upper[0], lower[0]) - 2 and ln.box[2] <= max(upper[2], lower[2]) + 2]
-        # every command starts with a prompt; a wrapped command continues on lines
-        # without one (calibre narrows the measure, F-29)
-        if between and re.match(r"^(\$|#|>|PS>)\s", between[0].text) and all(
-                re.match(r"^(\$|#|>|PS>)\s", ln.text) or not ln.text.startswith(("#", ">")) for ln in between):
-            add_code(between, container=(min(upper[0], lower[0]), lower[1], max(upper[2], lower[2]), upper[3]))
-            regions[-1].extra["command_box"] = True
-            for seg in (upper, lower):
-                if seg in h:
-                    h.remove(seg)
+    #    ("$ terraform plan") are code even when set in a proportional font (ADR-070),
+    #    and so is a box cut by the page end when the next page holds its rest (ADR-071).
+    boxes, used = _command_boxes(remaining, h, pw, body_hint)
+    for side, neighbour in (("bottom", pindex + 1), ("top", pindex - 1)):
+        if side in boxes and _open_box_on(page.pdf, neighbour, "top" if side == "bottom" else "bottom", body_hint):
+            run, container, rule = boxes[side]
+            boxes["pairs"].append((run, container, side))
+            used.append(rule)
+    for run, container, side in boxes["pairs"]:
+        add_code(run, container=container)
+        # a part in a monospace face is rebuilt on its grid like any listing, keeping
+        # its indentation (YAML output in BK-B 255쪽); only the join marks it
+        regions[-1].extra["command_box"] = not (side and all(mono[id(ln)] for ln in run))
+        if side:
+            regions[-1].extra["open"] = side
+    for seg in used:
+        if seg in h:
+            h.remove(seg)
 
     # 1) Code containers: a rectangle (background fill or border) whose lines are mostly monospace.
     used_rects = set()
+    panels = []  # boxes around prose and a listing: asides, neither code nor pictures (ADR-060)
     candidates = [(rc, None) for rc in rects] + [(fr["rect"], fr["segments"]) for fr in frames]
     # Highlight strips (F-22): a filled rectangle inside a larger candidate box, nearly
     # as wide as it and at most half as tall, marks emphasised lines of that box's
@@ -982,6 +1279,13 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     strips: dict[tuple, list] = {}  # outer box -> strip rects
     # page backgrounds and narrow boxes are not code containers; filtering first keeps
     # pages drawn from many small rectangles (pixel art) from going quadratic
+    # A rectangle from the page's bottom edge to its top edge that holds another box is
+    # the page's background (ADR-072): the listing box drawn on it is the container, not
+    # a highlight strip of the background. A listing filling the page height holds none.
+    candidates = [c_ for c_ in candidates if not (
+        c_[0][1] <= b0 + 1 and c_[0][3] >= t0 - 1
+        and any(o_ is not c_ and (o_[0][2] - o_[0][0]) >= 0.25 * pw and tuple(o_[0][:4]) != tuple(c_[0][:4])
+                and _contains(c_[0][:4], o_[0][:4]) for o_ in candidates))]
     outers = [tuple(oc[:4]) for oc, _ in candidates
               if (oc[2] - oc[0]) >= 0.25 * pw and (oc[2] - oc[0]) * (oc[3] - oc[1]) <= 0.8 * page_area]
     for rc, segments in candidates:
@@ -1017,6 +1321,18 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             continue
         inside = [ln for ln in remaining if _center_in(box, ln.box)]
         if inside and sum(mono[id(ln)] for ln in inside) >= max(1, 0.4 * len(inside)):
+            code_top = max(ln.baseline for ln in inside if mono[id(ln)])
+            code_bottom = min(ln.baseline for ln in inside if mono[id(ln)])
+            if sum(1 for ln in inside if not mono[id(ln)] and len(ln.text) >= 30
+                   and ln.box[2] - ln.box[0] >= 0.6 * (box[2] - box[0])
+                   and not code_bottom <= ln.baseline <= code_top) >= 2:
+                # prose above or below the code: a panel holding a listing (ADR-060), not a code box
+                panels.append(box)
+                if segments is None:
+                    used_rects.add(rc)
+                continue
+            # a figure's caption in the panel below the listing is the figure's
+            inside = [ln for ln in inside if mono[id(ln)] or code_bottom <= ln.baseline <= code_top or not _CAPTION.match(ln.text)]
             inside.sort(key=lambda ln: -ln.baseline)
             top = inside[0]
             if (len(inside) > 1 and not mono[id(top)] and all(c.font for c in top.chars) and len(top.text) <= 12
@@ -1126,11 +1442,20 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     # Tables from ruled grids.
     ref = body_hint or (statistics.median(ln.size for ln in remaining) if remaining else 10.0)
     images = _page_images(page, page_area)
-    for tb in _tables(h, v, [o[:4] for o in other], images):
+    if scan_pictures is not None:
+        # the lines were read off the page's scan (ADR-086): the scan is the page, not a
+        # figure on it, and its pictures are what the reader found beside the text
+        images = [tuple(b) for b in scan_pictures]
+    # the grid and the filled head row of a table seen in a scan were found as ink beside
+    # the text too: there the rules decide, and the ink inside a table is no picture
+    for tb in _tables(h, v, [o[:4] for o in other], [] if seen_rules else images):
         box = tb["box"]
         inside = [ln for ln in remaining if _center_in(box, ln.box)]
         if not inside:
             continue
+        if seen_rules and any(_contains(im, box, pad=3) and (im[2] - im[0]) * (im[3] - im[1]) >= 1.5 * (box[2] - box[0]) * (box[3] - box[1])
+                              for im in images):
+            continue  # a ruled part of a larger drawing seen on the scan: the panel of a diagram
         rows, cols = tb["rows"], tb["cols"]
         if any(cols[ci + 1] - cols[ci] >= 0.6 * (box[2] - box[0])
                and _holds_prose((cols[ci], rows[ri + 1], cols[ci + 1], rows[ri]), inside, ref)
@@ -1148,10 +1473,28 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
                         text += " "
                     text += c.ch
                 cells.append({"row": ri, "col": ci, "text": text, "is_header": ri == 0})
+        if seen_rules and (sum(1 for c_ in cells if c_["text"]) < _SEEN_TABLE_FILLED * len(cells)
+                           or len({c_["row"] for c_ in cells if c_["text"]}) < len(rows) - 1
+                           or len({c_["col"] for c_ in cells if c_["text"]}) < len(cols) - 1):
+            # the boxes and arrows of a diagram seen on a scan make a grid too, but its
+            # cells are mostly empty; a table has text in every row and every column
+            continue
         regions.append(Region("table", box, inside, {"cells": cells, "n_rows": len(rows) - 1, "n_cols": len(cols) - 1}))
         for ln in inside:
             remaining.remove(ln)
     table_boxes = [rg.box for rg in regions if rg.kind == "table"]
+    if seen_rules:
+        images = [im for im in images if not any(
+            max(0.0, min(im[2], tb[2]) - max(im[0], tb[0])) * max(0.0, min(im[3], tb[3]) - max(im[1], tb[1]))
+            >= 0.5 * (im[2] - im[0]) * (im[3] - im[1]) for tb in table_boxes)]
+    # A line read across two tables side by side, its centre in the gap between them,
+    # becomes one text per table: each is then that table's (or picture's) label, whole
+    # words and not cut at the cell edges, and no paragraph runs across both (ADR-060).
+    for ln in remaining[:]:
+        parts = _split_across(ln, table_boxes)
+        if parts:
+            remaining.remove(ln)
+            regions += [Region("paragraph", p_.box, [p_]) for p_ in parts]
 
     # Figures: raster images and clusters of vector paths.
     used_lines = {id(seg) for seg in h + v if any(_contains(tb, seg) for tb in table_boxes)}
@@ -1174,11 +1517,13 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     vec += [ln for ln in h + v if id(ln) not in used_lines and not any(_contains(tb, ln) for tb in table_boxes)]
     figures = [(bx, "raster") for bx in images]
     clusters = []
-    text_boxes = []  # boxes around running text: their small print is an aside, not footnotes
+    text_boxes = list(panels)  # boxes around running text: their small print is an aside, not footnotes
     todo = [(*g, 0) for g in _cluster(vec, pad=8.0, members=True)]
     while todo:
         box, count, items, depth = todo.pop()
-        if count > 500 or not _holds_prose(box, remaining, ref) or _ruled_cells(box, items, remaining):
+        # a panel of prose and listings: the rules over and under its listings are no table
+        panel = any(all(abs(a - b) <= 3 for a, b in zip(pb, box)) for pb in panels)
+        if not panel and (count > 500 or not _holds_prose(box, remaining, ref) or _ruled_cells(box, items, remaining)):
             # hundreds of paths are a drawing, whatever text its extent reaches
             clusters.append((box, count))
             continue
@@ -1199,6 +1544,11 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             if (count <= 12 and 1 <= len(inside) <= 4 and max(ln.size for ln in inside) >= 1.15 * ref
                     and max(len(ln.text) for ln in inside) >= 10):
                 continue  # a framed title (box, rules, a small icon), read as text
+            if scan_pictures is not None:
+                # the page was read off its picture (ADR-086, ADR-088): what shows on it beside
+                # the text was found there as ink, and a drawn frame or background that the
+                # eye does not see as a picture would become one here (ADR-090)
+                continue
             figures.append((box, "vector"))
     merged: list[list] = []
     for box, origin in figures:
@@ -1425,6 +1775,16 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
                 # under it (two lines or more of it), though not larger than the page's
                 # body text, which box text is set smaller than ("LangChain과 LangGraph v1
                 # 릴리스" over the column's text); table-of-contents rows end in a number
+                kind = "heading"
+            elif (_ENUM.match(ln.text) and len(ln.text) <= 60 and not _SENTENCE_END.search(ln.text) and not mono[id(ln)]
+                  and ln.chars[-1].font == ln.chars[0].font and ln.box[2] < column_right - 3 * ln.size
+                  and (nxt := next_of.get(id(ln))) is not None and not mono[id(nxt)] and len(nxt.text) >= 8
+                  and nxt.chars[0].font != ln.chars[0].font and ln.size >= 1.1 * nxt.size
+                  and abs(nxt.x0 - ln.x0) <= 1.5 * ln.size and ln.baseline - nxt.baseline <= 2.5 * pitch
+                  and not _CAPTION.match(nxt.text)):
+                # a numbered step title in a panel, larger and in another face than the text
+                # under it ("① EKS 클러스터의 OpenID Connect 공급자 기능을 활성화하고 IAM과
+                # 연결" over 9.4pt panel text, BK-B; ADR-063): not the first line of a paragraph
                 kind = "heading"
             elif _CHAPTER_TITLE.match(ln.text) and len(ln.text) <= 50 and not _SENTENCE_END.search(ln.text):
                 kind = "heading"  # "第9章 Nuxtの開発環境を構築する" in body size (F-29)
@@ -1703,6 +2063,25 @@ def _xy_order(regions: list[Region]) -> list[Region]:
                 bands[k - 1:k + 1] = [bands[k - 1] + bands[k]]
             else:
                 k += 1
+        # Two bands of the same columns, each column holding several blocks, are one run
+        # of columns whose gaps happen to line up (an index: "AZ 구성" ends where "Dynamic
+        # Provisioning" does, then "B" and "E" start): read column by column (ADR-062).
+        # A row with a single block in a column (a term beside its description) stays a row,
+        # and so does a band with a picture in it (a grid of numbered step photos).
+        def n_blocks(col):
+            return sum(len(r.extra["members"]) if r.kind == "stack" else 1 for r in col)
+
+        k = 1
+        while k < len(bands):
+            ca = groups(bands[k - 1], lambda rg: rg.box[0] + 0.5, lambda rg: rg.box[2] - 0.5)
+            cb = groups(bands[k], lambda rg: rg.box[0] + 0.5, lambda rg: rg.box[2] - 0.5)
+            if (len(ca) == len(cb) >= 2 and all(n_blocks(c) >= 2 for c in ca + cb)
+                    and all(r.kind in ("stack", "paragraph", "heading", "list") for r in bands[k - 1] + bands[k])
+                    and all(abs(min(r.box[0] for r in a) - min(r.box[0] for r in b_)) <= 3 for a, b_ in zip(ca, cb))
+                    and len(groups(bands[k - 1] + bands[k], lambda rg: rg.box[0] + 0.5, lambda rg: rg.box[2] - 0.5)) == len(ca)):
+                bands[k - 1:k + 1] = [bands[k - 1] + bands[k]]
+            else:
+                k += 1
         if len(bands) > 1:
             return [x for band in bands for x in cut(band, depth + 1)]
         cols = groups(rgs, lambda rg: rg.box[0] + 0.5, lambda rg: rg.box[2] - 0.5)
@@ -1781,11 +2160,19 @@ def book_body_size(pdf_path: Path | str, sample: int = 40) -> float | None:
     return round(statistics.median(best), 2)
 
 
-def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: float | None = None) -> dict:
+def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: float | None = None,
+            ocr_lang: str | None = None) -> dict:
     """Return a Book IR dict (``schemas/book-ir.schema.json``) for the given pages.
 
     ``body_hint`` is the book's body text size; it is computed from the whole book
     when not given, so a page subset is classified like the full book.
+
+    With ``ocr_lang`` ("ko", "ja", "en") an upright page without a text layer is read
+    by the OCR engine (``engines.ocr``, ADR-086); ``ocr_pages`` of the result lists
+    those pages. Their blocks carry the transform ``ocr``.
+
+    A page that raises is kept as one picture with a critical issue ``page.failed``
+    and listed in ``failed_pages``; the other pages are read as usual.
     """
     pdf_path = Path(pdf_path)
     if body_hint is None:
@@ -1794,7 +2181,8 @@ def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: flo
     try:
         n = len(pdf)
         pages = list(range(n)) if pages is None else pages
-        geoms, blocks, issues, marks = [], [], [], []
+        geoms, blocks, issues, marks, scripts, ocr_pages = [], [], [], [], [], []
+        failed: list[int] = []
         for pi in pages:
             page = pdf[pi]
             try:
@@ -1807,30 +2195,77 @@ def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: flo
                     "rotation": rot, "canonical_width": round(cw_, 4), "canonical_height": round(ch_, 4),
                     "user_to_canonical": [round(v, 6) for v in m],
                 })
-                tp = page.get_textpage()
+                # A page that cannot be read does not stop the book: what it added is taken back,
+                # the page is kept as one picture (or left out if that fails too) and the failure
+                # is a critical issue of the page. It is not cached, so the next run tries again.
+                keep = (len(blocks), len(issues), len(marks), len(scripts), len(ocr_pages))
                 try:
-                    lines = _page_lines(tp)
-                finally:
-                    tp.close()
-                total_chars = sum(len(ln.chars) for ln in lines)
-                broken = sum(1 for ln in lines for c in ln.chars if c.ch == "�")
-                if broken:
-                    issues.append({"severity": "major", "rule": "text.unmappable_char", "message": f"{broken} glyph(s) have no valid Unicode mapping (U+FFFD)", "block_id": None, "page_index": pi, "bbox": None})
-                regions = _classify_page(page, lines, issues, pi, body_hint)
-                _cap_link(regions)
-                regions = _xy_order(regions)
-                assigned = sum(len(ln.chars) for rg in regions for ln in rg.lines)
-                if assigned != total_chars:
-                    issues.append({"severity": "major", "rule": "coverage.unassigned_chars", "message": f"{total_chars - assigned} of {total_chars} chars not assigned to a block", "block_id": None, "page_index": pi, "bbox": None})
-                # Ids are per page (pN-bK), so the same block keeps its id whatever
-                # page range is extracted; review overrides rely on that.
-                ids = {id(rg): f"p{pi}-b{k:04d}" for k, rg in enumerate(regions, 1)}
-                page_blocks = [_to_block(rg, ids, pi, m) for rg in regions]
-                _mark_printed_folio(page_blocks, geoms[-1])
-                blocks.extend(page_blocks)
-                for rg, blk in zip(regions, page_blocks):
-                    if blk["kind"] in _NOTE_REF_KINDS:
-                        marks += [dict(mk, page_index=pi, block_id=blk["id"]) for mk in _note_marks(rg.lines)]
+                    tp = page.get_textpage()
+                    try:
+                        lines = _page_lines(tp)
+                    finally:
+                        tp.close()
+                    unreadable = _unreadable_layer(lines)
+                    if unreadable:
+                        # a layer that cannot be read back is no layer: the page is read by the
+                        # OCR engine when one is asked for, and is one picture otherwise (ADR-088)
+                        issues.append({"severity": "major", "rule": "text.unreadable_layer", "message": "the text layer of this page does not hold the printed characters (broken font map)"
+                                       + ("" if ocr_lang else "; the page is kept as a picture, --ocr reads it"), "block_id": None, "page_index": pi, "bbox": None})
+                        lines = []
+                    total_chars = sum(len(ln.chars) for ln in lines)
+                    read, read_pictures, read_rules = None, [], None
+                    if ocr_lang and rot == 0:
+                        from techbook.engines import ocr  # imports this module
+                        if total_chars < ocr.MAX_LAYER_CHARS:
+                            seen, info = ocr.page_lines(page, crop, ocr_lang)
+                            pictures, seen_rules = info.pop("pictures"), info.pop("rules", None)
+                            covered = sum((b[2] - b[0]) * (b[3] - b[1]) for b in pictures) / max((crop[2] - crop[0]) * (crop[3] - crop[1]), 1e-9)
+                            # few words, or a picture over most of the page with some words on it: the page stays a picture
+                            if info["chars"] >= ocr.MIN_PAGE_CHARS and not (covered >= 0.6 and info["chars"] < 200):
+                                lines, read = seen, dict(info, page_index=pi)
+                                total_chars = info["chars"]
+                                ocr_pages.append(read)
+                                read_pictures, read_rules = pictures, seen_rules
+                    broken = sum(1 for ln in lines for c in ln.chars if c.ch == "�")
+                    if broken:
+                        issues.append({"severity": "major", "rule": "text.unmappable_char", "message": f"{broken} glyph(s) have no valid Unicode mapping (U+FFFD)", "block_id": None, "page_index": pi, "bbox": None})
+                    scan_pictures = [tuple(crop)] if unreadable and read is None else read_pictures if read is not None else None
+                    # the size of a line that was read is taken from its box in the page picture and
+                    # is not the size the text layer gives: such a page is measured by itself (ADR-091)
+                    regions = _classify_page(page, lines, issues, pi, None if read is not None else body_hint, scan_pictures=scan_pictures, scan_rules=read_rules)
+                    _cap_link(regions)
+                    regions = _xy_order(regions)
+                    assigned = sum(len(ln.chars) for rg in regions for ln in rg.lines)
+                    if assigned != total_chars:
+                        issues.append({"severity": "major", "rule": "coverage.unassigned_chars", "message": f"{total_chars - assigned} of {total_chars} chars not assigned to a block", "block_id": None, "page_index": pi, "bbox": None})
+                    # Ids are per page (pN-bK), so the same block keeps its id whatever
+                    # page range is extracted; review overrides rely on that.
+                    ids = {id(rg): f"p{pi}-b{k:04d}" for k, rg in enumerate(regions, 1)}
+                    page_blocks = [_to_block(rg, ids, pi, m) for rg in regions]
+                    if read is not None:
+                        for blk in page_blocks:
+                            blk["provenance"]["transforms"].append("ocr")
+                    _mark_printed_folio(page_blocks, geoms[-1])
+                    blocks.extend(page_blocks)
+                    for rg, blk in zip(regions, page_blocks):
+                        if blk["kind"] in _NOTE_REF_KINDS:
+                            marks += [dict(mk, page_index=pi, block_id=blk["id"]) for mk in _note_marks(rg.lines)]
+                        if blk["kind"] in _NOTE_REF_KINDS or blk["kind"] == "footnote":
+                            scripts += [dict(mk, page_index=pi, block_id=blk["id"]) for mk in _script_marks(rg.lines)]
+                except Exception as exc:  # noqa: BLE001 - one page's failure is that page's
+                    for seq, size in zip((blocks, issues, marks, scripts, ocr_pages), keep):
+                        del seq[size:]
+                    kept = "it is kept as a picture"
+                    try:
+                        regions = _classify_page(page, [], [], pi, body_hint, scan_pictures=[tuple(crop)], scan_rules=None)
+                        ids = {id(rg): f"p{pi}-b{k:04d}" for k, rg in enumerate(regions, 1)}
+                        blocks.extend(_to_block(rg, ids, pi, m) for rg in regions)
+                    except Exception:  # noqa: BLE001
+                        del blocks[keep[0]:]
+                        kept = "it is left out"
+                    issues.append({"severity": "critical", "rule": "page.failed", "block_id": None, "page_index": pi, "bbox": None,
+                                   "message": f"the page could not be read ({type(exc).__name__}: {str(exc)[:200]}); {kept}"})
+                    failed.append(pi)
             finally:
                 page.close()
         langs = _languages(blocks)
@@ -1842,7 +2277,7 @@ def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: flo
             "sections": [],
             "blocks": blocks,
         }
-        return {"ir": ir, "issues": issues, "note_marks": marks}
+        return {"ir": ir, "issues": issues, "note_marks": marks, "script_marks": scripts, "ocr_pages": ocr_pages, "failed_pages": failed}
     finally:
         pdf.close()
 
@@ -1897,6 +2332,8 @@ def _line_text_raw(ln: Line) -> str:
     sup = [c.size < 0.8 * size and c.oy - base > 0.2 * size and (c.ch.isascii() and (c.ch.isalnum() or c.ch in " -.'&/"))
            for c in ln.chars]
     _mark_baseline_glosses(ln.chars, sup)
+    for a, b, _ in _script_runs(ln):  # "xⁿ⁻¹" is an exponent, not a gloss "x(n-1)" (ADR-085)
+        sup[a:b] = [False] * (b - a)
     for k in range(1, len(sup) - 1):  # "lingua franca": the space belongs to the gloss
         if ln.chars[k].ch.isspace() and sup[k - 1] and sup[k + 1]:
             sup[k] = True
@@ -1943,12 +2380,14 @@ def _line_text_raw(ln: Line) -> str:
 
 
 def _ref_after_gloss(chars: list, k: int) -> bool:
-    """A digit set straight after a small Latin gloss in another size or height: a
+    """A digit set straight after a small Latin gloss in another size, height or face: a
     footnote number ("신인성(Dependability)⁵": the gloss at 5.9 pt, the number at
-    6.5 pt and higher), not the gloss's own digits ("Web 2.0")."""
+    6.5 pt and higher; "관용구 idiom¹": the gloss in a light face, the number in a heavy
+    one a few percent smaller, ADR-093), not the gloss's own digits ("Web 2.0")."""
     c, p = chars[k], chars[k - 1]
     return (c.ch.isdigit() and p.ch.isalpha()
-            and (abs(c.size - p.size) > 0.05 * p.size or abs(c.oy - p.oy) > 0.06 * p.size))
+            and (abs(c.size - p.size) > 0.05 * p.size or abs(c.oy - p.oy) > 0.06 * p.size
+                 or bool(c.font and p.font and c.font != p.font)))
 
 
 _MATH_BEFORE = set("=+−-–×÷*/<>≤≥±(（")
@@ -1988,8 +2427,93 @@ def _note_marks(lines: list[Line]) -> list[dict]:
                 before += "".join(x.ch for x in ln.chars[k:j])
                 k = j
                 continue
+            if tiny[k] and c.ch in NOTE_SYMBOLS and before and not (k and tiny[k - 1]):
+                # a mark for a reference: one to three of one symbol, small and raised after a word (ADR-082)
+                j = k
+                while j < len(ln.chars) and tiny[j] and ln.chars[j].ch == c.ch:
+                    j += 1
+                if j - k <= 3 and not (j < len(ln.chars) and tiny[j] and not ln.chars[j].ch.isspace()):
+                    marks.append({"label": c.ch * (j - k), "before": before[-8:]})
+                before += c.ch * (j - k)
+                k = j
+                continue
             if not c.ch.isspace():
                 before += c.ch
+            k += 1
+    return marks
+
+
+_SCRIPT_CHARS = set("+-−")
+
+
+def _script_runs(ln: Line) -> list[tuple[int, int, str]]:
+    """Exponents and indices in a line (ADR-085): (start, end, "sup" | "sub") over
+    ``ln.chars``. A run of one to four small characters (letters, digits, a sign) set
+    above or below the baseline straight after a Latin letter, a digit or a closing
+    bracket of the line's own size: "x²", "10²³", "xⁿ⁻¹", "e⁻", "KNO₃", "N_A". A small
+    raised word after Hangul is a gloss and a raised number after one a footnote
+    reference; neither follows a Latin character of body size."""
+    chars = ln.chars
+    sizes = sorted(c.size for c in chars)
+    if len(chars) < 2:
+        return []
+    size = sizes[int(0.8 * (len(sizes) - 1))]
+    body = [c.oy for c in chars if c.size >= 0.8 * size]
+    if not body:
+        return []
+    base = statistics.median(body)
+
+    def level(c: Char) -> str | None:
+        if c.size >= 0.8 * size or not (c.ch.isascii() and c.ch.isalnum() or c.ch in _SCRIPT_CHARS):
+            return None
+        if c.oy - base > 0.2 * size:
+            return "sup"
+        if base - c.oy > 0.1 * size:
+            return "sub"
+        # an index set small on the baseline itself, as some books print "x1": digits only
+        return "low" if c.ch.isdigit() and c.size < 0.65 * size and c.oy - base < 0.05 * size else None
+
+    runs, k = [], 1
+    while k < len(chars):
+        kind, prev = level(chars[k]), chars[k - 1]
+        if (kind is None or chars[k].space_before or prev.size < 0.8 * size
+                or not (prev.ch.isascii() and prev.ch.isalnum() or prev.ch in ")]")):
+            k += 1
+            continue
+        j = k
+        while j < len(chars) and level(chars[j]) == kind and not (j > k and chars[j].space_before):
+            j += 1
+        text = "".join(c.ch for c in chars[k:j])
+        # small print going on after the run is a gloss ("OSGI" + small "Open Service Gateway…"),
+        # and so is a small word of letters alone ("Merge Request" + small "MR")
+        gloss = (j < len(chars) and chars[j].size < 0.8 * size) or (sum(c.isalpha() for c in text) >= 2 and text.isalpha())
+        if kind == "low":
+            if j - k <= 2 and prev.ch.isalpha() and not gloss:
+                runs.append((k, j, "sub"))
+        elif j - k <= 4 and any(c.isalnum() for c in text) and not gloss:
+            runs.append((k, j, kind))
+        k = max(j, k + 1)
+    return runs
+
+
+def _script_marks(lines: list[Line]) -> list[dict]:
+    """The exponents and indices of a block's lines, each with the few characters
+    before it, which find it again in the finished text (``scripts.link``), as the
+    footnote references are found."""
+    marks, before = [], ""
+    for ln in lines:
+        starts = {a: (b, kind) for a, b, kind in _script_runs(ln)}
+        k = 0
+        while k < len(ln.chars):
+            if k in starts:
+                j, kind = starts[k]
+                text = "".join(c.ch for c in ln.chars[k:j])
+                marks.append({"kind": kind, "text": text, "before": before[-8:]})
+                before += text
+                k = j
+                continue
+            if not ln.chars[k].ch.isspace():
+                before += ln.chars[k].ch
             k += 1
     return marks
 
@@ -2047,6 +2571,25 @@ def _raised_start(ln: Line) -> bool:
     return bool(ln.chars) and _raised(ln, ln.chars[0])
 
 
+_URL_TAIL = re.compile(r"(?:https?://|www\.)[!-~]*$")  # a line that ends inside or at the end of a URL
+_URL_NEXT = re.compile(r"[A-Za-z0-9][!-~]*")
+
+
+def _url_broken(out: str, t: str) -> bool:
+    """A URL broken at the line end goes on in the next line ("https://aws." /
+    "amazon.com/ko/", "…/blob/maste" / "r/src/…"): the next line starts with a Latin
+    token that holds a slash, or a dot after a line that ended at a dot or slash. A URL
+    that ends its line before ordinary words ("…/docs" / "for details") or before
+    another URL (a list of addresses) is left alone."""
+    if not _URL_TAIL.search(out):
+        return False
+    m = _URL_NEXT.match(t)
+    if not m or re.match(r"https?://|www\.", t):
+        return False
+    token = m.group(0).rstrip(".,;:)")
+    return "/" in token or (out[-1] in "./" and "." in token)
+
+
 def _text_of(lines: list[Line]) -> str:
     """Join lines. The text layer keeps a trailing space where the source broke the
     line between words ("주석으로 " / "인식된다") and none inside a word ("소프트웨어" /
@@ -2062,6 +2605,8 @@ def _text_of(lines: list[Line]) -> str:
             # a word broken at the line end ("expres-" / "sion", "docker-" / "compose"):
             # cleanup.resolve_break_hyphens decides from the whole book whether the hyphen stays
             out, a = out[:-1] + BREAK_HYPHEN, None
+        if a is not None and abs(a.baseline - b_.baseline) > 0.3 * b_.size and _url_broken(out, t):
+            a = None  # one URL over two lines: no space inside it
         if a is not None:
             prev = out[-1:] if out else ""
             if abs(a.baseline - b_.baseline) <= 0.3 * b_.size:  # same visual line
@@ -2085,6 +2630,37 @@ def _text_of(lines: list[Line]) -> str:
     return out
 
 
+_OPENER_LABEL = re.compile(r"^(appendix|chapter|part|lesson|부록)$", re.IGNORECASE)
+
+
+def _opener_text(lines: list[Line]) -> str | None:
+    """A chapter or appendix opener set as a label, a giant number or letter and a title
+    ("APPENDIX" / 165pt "B" / "테라폼 작업할 때 팀원들과" / "잘 협업하는 방법이 있나요?"):
+    label, number and title in that order, spaced (ADR-073). The giant glyph sits across
+    the lines of the title, and its size would make them one visual line in _text_of
+    ("APPENDIX테라폼 작업할 때 팀원들과B잘 …"). None for any other heading."""
+    ink = [c for ln in lines for c in ln.chars if not c.ch.isspace()]
+    if not ink:
+        return None
+    big = 2.5 * statistics.median(c.size for c in ink)
+    giant = [c for c in ink if c.size >= big]
+    if not giant or len(giant) > 3:
+        return None
+    label, title = [], []
+    for ln in sorted(lines, key=lambda ln: -ln.baseline):
+        rest = "".join(c.ch for c in ln.chars if c.size < big).strip()
+        if _OPENER_LABEL.match(rest):
+            label.append(rest)
+        elif rest:
+            if any(c.size >= big for c in ln.chars):
+                return None  # a giant letter inside the title: a drop cap, not a number
+            title.append(ln)
+    if len(label) != 1:
+        return None
+    number = "".join(c.ch for c in sorted(giant, key=lambda c: c.box[0]))
+    return " ".join(p for p in (label[0], number, _text_of(title).strip()) if p)
+
+
 def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
     bid = ids[id(rg)]
     span = {"page_index": pi, "bbox": [round(v, 2) for v in bbox_to_canonical(m, rg.box)], "order": 0}
@@ -2094,18 +2670,47 @@ def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
         if rg.extra.get("command_box"):
             # Proportional font: no monospace grid to rebuild spacing from; shell input has
             # no meaningful indentation, so the text-layer line is kept as written.
-            cmds: list[str] = []
-            for ln in rg.lines:
-                t = re.sub(r" +", " ", ln.raw.strip())
-                if cmds and not re.match(r"^(\$|#|>|PS>)\s", t):  # a wrapped command continues (F-29)
-                    cmds[-1] = cmds[-1] + t if cmds[-1].endswith("-") else cmds[-1] + " " + t
+            # A line without a prompt continues the one above when that one was wrapped at
+            # the box's right edge (F-29), within three of its glyphs (font sizes in some
+            # text layers are far from the glyphs drawn). Any other line is output and keeps
+            # its own line, and a wide gap between lines is a blank line (ADR-070).
+            right = (rg.extra.get("container") or rg.box)[2]
+            # pieces of one printed line ("--tag=" '"' "cors" '"') are one row, left to right
+            rows: list[list[Line]] = []
+            for ln in sorted(rg.lines, key=lambda ln: -ln.baseline):
+                if rows and abs(rows[-1][0].baseline - ln.baseline) <= 0.3 * (ln.box[3] - ln.box[1]):
+                    rows[-1].append(ln)
                 else:
-                    cmds.append(t)
+                    rows.append([ln])
+            rows = [sorted(r, key=lambda ln: ln.x0) for r in rows]
+
+            def glyph(r):  # mean glyph width of a row
+                return (r[-1].box[2] - r[0].box[0]) / max(1, sum(len(ln.text) for ln in r))
+
+            steps = [a[0].baseline - b_[0].baseline for a, b_ in zip(rows, rows[1:])]
+            step = min(steps) if steps else 0.0
+            cmds: list[str] = []
+            prev = None
+            for r in rows:
+                t = re.sub(r" +", " ", " ".join(ln.raw.strip() for ln in r))
+                prompt = re.match(r"^(\$|#|>|PS>)\s", t)
+                if prev is not None and step and prev[0].baseline - r[0].baseline > 1.6 * step:
+                    cmds.append("")
+                elif cmds and cmds[-1] and not prompt and prev[-1].box[2] >= right - 3 * glyph(prev):
+                    # at the very edge, letters on both sides: cut inside a word ("Cre" / "ating...")
+                    tight = prev[-1].box[2] >= right - glyph(prev) and cmds[-1][-1].isalnum() and t[:1].isalnum()
+                    cmds[-1] += t if cmds[-1].endswith("-") or tight else " " + t
+                    prev = r
+                    continue
+                cmds.append(t)
+                prev = r
             logical = "\n".join(cmds) + "\n"
-            sig, off_grid = [0] * len(rg.lines), 0
+            sig, off_grid = [0] * len(cmds), 0
             log.append({"op": "other", "detail": "rule-bounded command box in a proportional font: text-layer lines kept", "line": None})
         else:
             logical, sig, off_grid = _reconstruct_code(rg.lines, log, ann, rg.extra.get("cw_hint"), rg.extra.get("highlight"))
+        if rg.extra.get("open"):
+            log.append({"op": "other", "detail": OPEN_BOX[rg.extra["open"]], "line": None})
         n_ascii = sum(1 for ln in rg.lines for c in ln.chars if c.ch.isascii())
         uncertain = n_ascii and off_grid / n_ascii > 0.02
         if uncertain:
@@ -2138,7 +2743,7 @@ def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
                         **({"without_text": True} if rg.extra.get("without_text") else {})},
         })
     else:
-        content = {"text": _text_of(rg.lines)}
+        content = {"text": (rg.kind == "heading" and _opener_text(rg.lines)) or _text_of(rg.lines)}
         if rg.extra.get("level"):
             content["level"] = rg.extra["level"]
         if rg.kind == "caption" and rg.extra.get("target") is not None:

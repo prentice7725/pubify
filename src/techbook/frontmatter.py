@@ -206,8 +206,11 @@ def _rows(doc, pi: int, geo: dict, blocks: list[dict]) -> list[Row]:
         if not mt or not (mt.group(1) or mt.group(2)) or TOC_TITLE.match(text):
             continue
         head, num = (mt.group(1) or mt.group(2)).rstrip(), mt.group(3)
-        head = re.sub(r"\s*[∙·•・|]+$", "", head) or head  # "이 책의 계량법 ∙ 003"
-        separated = bool(_LEADER.search(raw)) or sorted(row.parts)[-1][1].strip() == num
+        # "이 책의 계량법 ∙ 003"; "들어가며 _4" (ADR-069): a mark between title and number
+        bare = re.sub(r"\s*[∙·•・|_]+$", "", head)
+        marked = bool(bare) and bare != head and (mt.group(1) is not None or head.endswith("_"))
+        head = bare or head
+        separated = marked or bool(_LEADER.search(raw)) or sorted(row.parts)[-1][1].strip() == num
         if num.isdigit():
             # "Chapter 01" / "Part 2": the number belongs to the title, not a page
             ok = separated or (mt.group(1) and not _NUMBERED_TITLE.match(head))

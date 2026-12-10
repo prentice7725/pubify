@@ -240,6 +240,22 @@ def test_diagram_labels_are_small_type_only():
     assert made == 0 and [b["id"] for b in out] == ["p", "a", "c"]
 
 
+def test_spread_labels_and_boxed_text_join_an_uncaptioned_diagram():
+    """BK-B 33쪽 (caption above the drawing): labels far apart on one baseline read as one
+    wide line ("kubectl  EKS  AWS IAM") and three lines stacked in a narrow box are the
+    diagram's labels; a wide line of ordinary text is not (ADR-060)."""
+    body = _b("p", "paragraph", "x" * 200, (60, 40, 440, 80))
+    step = _b("s", "footnote", "3. 필요한 조작에 관한 인가", (246, 533, 322, 540))
+    spread = _b("k", "footnote", "kubectl EKS AWS IAM", (59, 513, 408, 521))
+    boxed = _b("r", "footnote", "RBAC (Role-Based Access Control)", (205, 545, 257, 578))
+    made, out = _assemble([body, spread, step, boxed], [[194, 525, 269, 581]])
+    assert made == 1 and [b["kind"] for b in out] == ["paragraph", "figure"]
+    assert all(w in out[1]["content"]["alt"] for w in ("kubectl", "인가", "RBAC"))
+    dense = _b("k", "footnote", "가나다라마바사아자차카타파하" * 2 + "가나다라마바사아자차카타파", (59, 513, 408, 521))  # 39 letters: ordinary text
+    made, out = _assemble([body, dense, step, boxed], [[194, 525, 269, 581]])
+    assert made == 1 and any(b["id"] == "k" for b in out) and "가나다" not in out[-1]["content"]["alt"]
+
+
 def test_diagram_is_refused_when_body_text_lies_inside_it():
     """Above a caption, two drawings with running text between them are not one figure."""
     above = _b("p", "paragraph", "x" * 200, (60, 40, 440, 80))

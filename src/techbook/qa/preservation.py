@@ -38,7 +38,7 @@ MAX_CLUSTERED_SHAPES = 600
 _TEXT_KINDS = ("heading", "paragraph", "list", "caption", "footnote", "reference", "callout")
 
 
-_LEADERS = str.maketrans("", "", ".·…‥⋯•・")
+_LEADERS = str.maketrans("", "", ".·…‥⋯•・_")  # and the "_" before a TOC page number (ADR-069)
 
 
 def _n(s: str) -> str:
@@ -131,6 +131,14 @@ def _text(page, pi: int, m, blocks: list[dict], pictures: list) -> list[dict]:
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         if any(p[0] - 2 <= cx <= p[2] + 2 and p[1] - 2 <= cy <= p[3] + 2 for p in pictures):
             continue
+
+        def shown(c) -> bool:
+            b = bbox_to_canonical(m, c.box)
+            x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            return any(p[0] - 2 <= x <= p[2] + 2 and p[1] - 2 <= y <= p[3] + 2 for p in pictures)
+
+        if pictures and all(shown(c) for c in ln.chars):
+            continue  # a line read across two pictures side by side, each showing its part (ADR-060)
         t = _n(ln.raw)
         if t:
             outside.append((t, box))

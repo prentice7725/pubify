@@ -36,7 +36,7 @@ TEXT_PAGE_FLOOR = 0.10
 
 _SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 _MONO_NAME = re.compile(
-    r"courier|mono|consol|menlo|inconsolata|code|typewriter|fixed|lucida ?console|andale|cousine"
+    r"courier|mono|consol|menlo|inconsolata|cod(?:e|ing)|typewriter|fixed|lucida ?console|andale|cousine"
     r"|d2 ?coding|ms ?gothic|ms ?mincho|osaka.?mono",
     re.IGNORECASE,
 )

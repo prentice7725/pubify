@@ -33,30 +33,61 @@ Optional tools, found on the PATH or configured (see below):
 |---|---|---|
 | [EPUBCheck](https://github.com/w3c/epubcheck) (Java) | standard conformance check of the EPUB | the check is reported as NOT_RUN |
 | [Docling](https://github.com/docling-project/docling) | harder tables, on candidate pages only | tables come from the native engine |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) (`pip install "techbook-reflow[ocr]"`) | reading scanned pages with `techbook convert --ocr ko` (or `ja`, `en`; also `convert-batch --ocr` and a choice in `techbook app`) | pages without a text layer stay pictures |
 | [Pandoc](https://pandoc.org/) | the alternative `--writer pandoc` | use the default writer |
 
 Tools are looked for in this order: an environment variable (`TECHBOOK_EPUBCHECK_JAR` or `TECHBOOK_EPUBCHECK`, `TECHBOOK_DOCLING`, `TECHBOOK_PANDOC`, `TECHBOOK_JAVA`), the file `~/.techbook/config.json` (`{"epubcheck_jar": "...", "docling": "...", "engines_dir": "..."}`), then the PATH. Details: [src/techbook/externals.py](src/techbook/externals.py).
 
 ## Use
 
+The easiest way is the page in your browser:
+
 ```sh
-techbook convert book.pdf --out out/book
+techbook app
 ```
 
-The output folder holds `<book>.epub`, `qa-report.json` (what was checked and found), `content.json` (the book as blocks), `run-status.json` and `review/`. The exit code says how it went: `0` verified, `2` converted but not verified on a device (the usual result), `3` the input could not be read, `4` a check failed.
+It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions and download the EPUBs; each book shows the pages worth comparing with the PDF and opens them side by side. Books are kept in `~/TechBook` (`--library` to change it).
+
+From the command line:
+
+```sh
+techbook convert book.pdf
+```
+
+This writes `book.epub` in the current folder and its reports in `book.techbook/`: `qa-report.json` (what was checked and found), `content.json` (the book as blocks), `run-status.json` and `review/`. At the end it prints where the EPUB is, whether EPUBCheck passed, and the pages worth comparing with the PDF. `--out folder` puts everything in one folder instead. An existing `book.epub` that techbook did not make is never overwritten.
+
+Pages are counted from 1, as a PDF viewer does: `--pages 1-20,35`. The exit code is `0` when the book was converted and no check failed, `3` when the input could not be read and `4` when a check failed. With `--strict`, a book that still needs a review or a test on a device exits `2`.
+
+`techbook doctor` shows which optional tools were found and what each one adds.
 
 ```sh
 techbook convert-batch books/ --out-dir out --resume   # many books; one failure does not stop the rest
-techbook check out/book --pdf book.pdf                  # the preservation check again
-techbook review out/book --pdf book.pdf                 # review and correct in the browser (127.0.0.1 only)
+techbook check book.techbook --pdf book.pdf             # the preservation check again
+techbook review book.techbook --pdf book.pdf            # review and correct in the browser (127.0.0.1 only)
 techbook tier books/                                    # which books suit reflowing at all
+techbook reader-check book.techbook                     # what does not fit a phone screen (needs Playwright, below)
 ```
+
+`techbook reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
 
 `techbook --help` and `techbook <command> --help` list every option: page ranges, style profiles (`--profile compact`), reviewer corrections (`--overrides`), title and author.
 
+### Model review with Claude Code
+
+A reviewer model can check the structure of a converted book. It is shown the pages most worth a look, or the pages you name (each source page next to the EPUB at phone width), and what it finds becomes corrections: a heading read as text, a split paragraph, a scattered diagram, a reading order across two columns. The text itself is not changed, with one exception: in a listing read by OCR the reviewer corrects misread characters against the page picture (in a test it set right eight of the nineteen listings that had one and touched none of the thirty-nine that were right; a listing it went over is still not a checked one). The book is rebuilt with the corrections, the corrected pages are shown to the model once more, and a correction that made the book differ from the source is taken back.
+
+In `techbook app` a converted book has an "AI 검수" button; a review that runs can be cancelled there, and the book stays as it was unless the corrections are already in it. From the command line:
+
+```sh
+techbook model-review run book.techbook book.pdf                 # 12 pages picked for you
+techbook model-review run book.techbook book.pdf --pages 33,365-369
+```
+
+It needs [Claude Code](https://claude.com/claude-code) installed and signed in on this computer (`techbook doctor` shows whether it was found) and, for the phone screenshots, a Python with Playwright and Chromium named by `TECHBOOK_PLAYWRIGHT_PY`. The pictures of the reviewed pages go to the Claude model through your Claude Code; nothing else leaves your computer. Up to 60 pages go into one review, 15 to each run of the model.
+
 ## What it does not do (yet)
 
-- Scanned PDFs without a text layer (no OCR).
+- Scanned PDFs are read only when you ask for it (`--ocr ko`), on your computer; RapidOCR fetches its models the first time. Expect mistakes: about one character in fifty and one space in fifteen on clean pages. A scan has no fonts and no drawn rules, so listings and tables are told by what the page picture shows (the signs of a program, rules and tinted boxes) and less surely than from a text layer: a table without rules, or a listing that is neither boxed nor full of program signs, comes out as paragraphs. Without `--ocr` a scanned page stays a picture. A page whose text layer holds the wrong characters (a broken font map) is treated the same way: a picture, or read with `--ocr`.
 - DRM-protected PDFs.
 - Books whose pages are mostly pictures or free layouts (magazines, picture books, many cookbooks). `techbook tier` suggests keeping those as PDF.
 

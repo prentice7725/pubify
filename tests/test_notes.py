@@ -30,6 +30,16 @@ def test_number_after_a_gloss_is_a_reference_not_part_of_the_gloss():
     assert native._note_marks([ln]) == [{"label": "5", "before": "pendability"[-8:]}]
 
 
+def test_a_number_in_another_face_after_a_gloss_is_a_reference():
+    """관용구 idiom¹을 (ADR-093): gloss and number nearly of one size and height, the number in a heavy face."""
+    ln = _line([("관용구", 10.6, 0), ("idiom", 7.2, 3.9), ("1", 6.9, 4.2), ("을", 10.6, 0)])
+    assert native._note_marks([ln]) == []  # all in one face: the digit could be the gloss's own
+    for c in ln.chars:
+        c.font = "Heavy" if c.ch == "1" else "Light"
+    assert native._note_marks([ln]) == [{"label": "1", "before": "관용구idiom"[-8:]}]
+    assert native._line_text_raw(ln) == "관용구(idiom)1을"
+
+
 def test_digits_of_a_gloss_are_not_a_reference():
     ln = _line([("웹", 10, 0), ("Web2", 6, 4), ("의 시대", 10, 0)])
     assert native._note_marks([ln]) == []
@@ -62,7 +72,8 @@ def test_link_records_the_reference_and_the_way_back():
               _blk("p0-b3", "footnote", 0, "3) kludge를 옮긴 말입니다.")])
     marks = [{"page_index": 0, "block_id": "p0-b1", "label": "2", "before": "로그래밍언어"},
              {"page_index": 0, "block_id": "p0-b1", "label": "3", "before": "손대지못한"}]
-    assert notes.link(ir, marks) == {"footnote_refs_linked": 2, "footnote_refs_unmatched": 0, "footnotes_found_by_reference": 0}
+    assert notes.link(ir, marks) == {"footnote_refs_linked": 2, "footnote_refs_unmatched": 0, "footnotes_found_by_reference": 0,
+                                     "small_print_not_footnotes": 0}
     para, n2, n3 = ir["blocks"]
     text = para["content"]["text"]
     refs = para["content"]["note_refs"]
@@ -87,7 +98,8 @@ def test_a_mark_without_its_footnote_stays_text_and_a_note_may_be_on_the_next_pa
               _blk("p1-b1", "footnote", 1, "7 다음 쪽으로 밀린 각주.")])
     marks = [{"page_index": 0, "block_id": "p0-b1", "label": "2", "before": "넓이는x"},
              {"page_index": 0, "block_id": "p0-b1", "label": "7", "before": "지막문장이다."}]
-    assert notes.link(ir, marks) == {"footnote_refs_linked": 1, "footnote_refs_unmatched": 0, "footnotes_found_by_reference": 0}
+    assert notes.link(ir, marks) == {"footnote_refs_linked": 1, "footnote_refs_unmatched": 0, "footnotes_found_by_reference": 0,
+                                     "small_print_not_footnotes": 0}
     assert [r["target_block_id"] for r in ir["blocks"][0]["content"]["note_refs"]] == ["p1-b1"]
 
 
@@ -303,3 +315,83 @@ def test_a_lone_number_at_the_page_foot_does_not_join_the_next_pages_note():
 
     ir = _ir_pages([_blk("p0-b1", "footnote", 0, "12"), _blk("p1-b1", "footnote", 1, "awslabs/git-secrets（https://github.com/）")], 2)
     assert cleanup.join_footnotes_across_pages(ir) == 0
+
+
+def test_small_print_that_is_no_note_becomes_a_paragraph():
+    # ADR-081: a note keeps its kind when a reference links to it, when it is numbered or
+    # marked, or when it follows such a note on its page; other small print is a paragraph
+    ir = _ir([_blk("p0-b1", "paragraph", 0, "본문에 주석1 이 있다."),
+              _blk("p0-b2", "footnote", 0, "1 연결되는 주석."),
+              _blk("p0-b3", "footnote", 0, "주석의 둘째 문단."),
+              _blk("p1-b1", "paragraph", 1, "그림이 있는 쪽."),
+              _blk("p1-b2", "footnote", 1, "웹 서버"),
+              _blk("p1-b3", "footnote", 1, "* 표시로 시작하는 주석"),
+              _blk("p2-b1", "footnote", 2, "9 번호만 있고 본문에 표시가 없는 주석")])
+    marks = [{"page_index": 0, "block_id": "p0-b1", "label": "1", "before": "본문에주석"}]
+    stats = notes.link(ir, marks)
+    assert stats["footnote_refs_linked"] == 1 and stats["small_print_not_footnotes"] == 1
+    kinds = {b["id"]: b["kind"] for b in ir["blocks"]}
+    assert kinds["p0-b2"] == kinds["p0-b3"] == kinds["p1-b3"] == kinds["p2-b1"] == "footnote"
+    assert kinds["p1-b2"] == "paragraph"
+    assert "small_print_not_footnote" in ir["blocks"][4]["provenance"]["transforms"]
+
+
+def test_a_number_alone_does_not_make_small_print_a_note():
+    # ADR-093: the lines of a table of contents set small, and the numbered steps beside a
+    # screenshot, were kept as footnotes for their number
+    ir = _ir([_blk("p0-b1", "footnote", 0, "4.7.1 REST와 HTTP 88 4.7.2 하이퍼미디어 89"),
+              _blk("p0-b2", "footnote", 0, "5.1 데이터 전송 요금"),
+              _blk("p5-b1", "paragraph", 5, "화면을 따라 한다."),
+              _blk("p5-b2", "footnote", 5, "1 페이지를 누르겠습니다."),
+              _blk("p5-b3", "footnote", 5, "2 옮기는 데 성공했습니다."),
+              _blk("p9-b1", "paragraph", 9, "본문에 주석3 이 있다."),
+              _blk("p9-b2", "footnote", 9, "3 연결되는 주석."),
+              _blk("p10-b1", "footnote", 10, "4 표시를 찾지 못했지만 앞 쪽에 표시가 있는 주석."),
+              _blk("p11-b1", "footnote", 11, "5. 앞의 앞 쪽까지 본다.")])
+    stats = notes.link(ir, [{"page_index": 9, "block_id": "p9-b1", "label": "3", "before": "본문에주석"}])
+    kinds = {b["id"]: b["kind"] for b in ir["blocks"]}
+    assert kinds["p0-b1"] == kinds["p0-b2"] == kinds["p5-b2"] == kinds["p5-b3"] == "paragraph"
+    assert kinds["p9-b2"] == kinds["p10-b1"] == kinds["p11-b1"] == "footnote"
+    assert stats["small_print_not_footnotes"] == 4 and stats["footnote_refs_linked"] == 1
+    # a book that links its references: a number far from any mark is a note whose mark was not read
+    ir = _ir([_blk("p0-b1", "footnote", 0, "4.7.1 REST와 HTTP 88"), _blk("p5-b2", "footnote", 5, "14 옮긴이_ 본문의 표시를 읽지 못한 주석.")])
+    assert notes._demote_small_print(ir, set(), None) == 1
+    assert [b["kind"] for b in ir["blocks"]] == ["paragraph", "footnote"]
+
+
+def test_small_print_stays_a_footnote_where_a_reference_found_no_note():
+    # the page has a reference whose note was not found: its unnumbered small print may be that note
+    ir = _ir([_blk("p0-b1", "paragraph", 0, "합금7 이야기."), _blk("p0-b2", "footnote", 0, "번호 없이 쓴 주석.")])
+    stats = notes.link(ir, [{"page_index": 0, "block_id": "p0-b1", "label": "7", "before": "합금"}])
+    assert stats["small_print_not_footnotes"] == 0 and ir["blocks"][1]["kind"] == "footnote"
+
+
+def test_a_small_raised_mark_after_a_word_is_a_reference():
+    # ADR-082: "빙정석◆", "철반석◆◆"; a bullet at body size is none
+    ln = _line([("‘빙정석’", 10, 0), ("◆", 4, 6), ("을 섞어 ‘철반석’", 10, 0), ("◆◆", 4, 6), ("을 정제해", 10, 0)])
+    assert native._note_marks([ln]) == [{"label": "◆", "before": "‘빙정석’"}, {"label": "◆◆", "before": "을섞어‘철반석’"}]
+    assert native._note_marks([_line([("◆ 빙정석", 10, 0)])]) == []
+
+
+def test_a_mark_reference_links_to_the_note_with_the_same_mark():
+    # ADR-082: the note's first line is read as a list item and its text as a footnote
+    blocks = [_blk("p0-b1", "paragraph", 0, "‘빙정석’◆ 을 섞어 ‘철반석’◆◆ 을 정제해"),
+              _blk("p0-b2", "list", 0, "◆ 빙정석"), _blk("p0-b3", "footnote", 0, "빙정석은 광물이다."),
+              _blk("p0-b4", "list", 0, "◆◆ 철반석"), _blk("p0-b5", "footnote", 0, "철반석은 광석이다.")]
+    for b in blocks[1:]:
+        b["source_spans"][0]["bbox"] = [50, 600, 400, 620]
+    ir = _ir(blocks)
+    marks = [{"page_index": 0, "block_id": "p0-b1", "label": "◆", "before": "‘빙정석’"},
+             {"page_index": 0, "block_id": "p0-b1", "label": "◆◆", "before": "‘철반석’"}]
+    stats = notes.link(ir, marks)
+    assert stats["footnote_refs_linked"] == 2 and stats["footnotes_found_by_reference"] == 2
+    para, n1, n2 = ir["blocks"]
+    assert [(r["offset"], r["length"], r["target_block_id"]) for r in para["content"]["note_refs"]] == [(5, 1, "p0-b2"), (17, 2, "p0-b4")]
+    assert (n1["kind"], n1["content"]["text"]) == ("footnote", "◆ 빙정석 빙정석은 광물이다.")
+    assert (n2["kind"], n2["content"]["text"]) == ("footnote", "◆◆ 철반석 철반석은 광석이다.")
+    assert len(n1["source_spans"]) == 2 and n1["content"]["note_ref_id"]
+
+
+def test_small_print_starting_with_a_symbol_is_no_note_without_a_reference():
+    ir = _ir([_blk("p0-b1", "paragraph", 0, "판권 쪽."), _blk("p0-b2", "footnote", 0, "※ 이 책은 저작권법에 따라 보호를 받습니다.")])
+    assert notes.link(ir, [])["small_print_not_footnotes"] == 1 and ir["blocks"][1]["kind"] == "paragraph"

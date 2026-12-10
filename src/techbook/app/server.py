@@ -1,0 +1,486 @@
+"""Converter app: a local page to drop PDFs on and take EPUBs away (ADR-059).
+
+127.0.0.1 only, standard library only, like the review server. Routes (no file path
+ever comes from a request; books are addressed by an id made from the PDF's hash):
+
+* ``GET /``                          the page
+* ``GET /api/state``                 the library's books, the queue, the optional tools
+* ``GET /api/books/<id>/epub``       the book's EPUB, as a download
+* ``POST /api/upload``               the PDF as the raw body, its name in ``X-File-Name`` (token)
+* ``POST /api/books/<id>/convert``   queue a conversion: profile, tables, ocr, force (token)
+* ``POST /api/books/<id>/review``    start a review server for the book; its URL (token)
+* ``POST /api/books/<id>/cancel``    take the book's job off the queue, or stop its model review (token; ADR-092)
+* ``POST /api/books/<id>/model-review``  queue a model review of the book: pages (a count) or page_list ("33, 365-369"), recheck (token; ADR-084, ADR-089)
+
+A book lives in ``<library>/<id>/``: the PDF under its own (cleaned) name, ``book.json``
+(name, time added) and the conversion in ``out/``. Conversions run one at a time.
+"""
+from __future__ import annotations
+
+import html
+import json
+import queue
+import re
+import secrets
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+from techbook.app.page import PAGE_HTML
+from techbook.engines import ocr as ocr_engine
+
+MAX_UPLOAD = 2 << 30  # 2 GiB
+MAX_BODY = 1 << 16
+_ID = r"([0-9a-f]{16})"
+_EPUB = re.compile(rf"^/api/books/{_ID}/epub$")
+_CONVERT = re.compile(rf"^/api/books/{_ID}/convert$")
+_REVIEW = re.compile(rf"^/api/books/{_ID}/review$")
+_MODEL_REVIEW = re.compile(rf"^/api/books/{_ID}/model-review$")
+_CANCEL = re.compile(rf"^/api/books/{_ID}/cancel$")
+REVIEW_PAGES = (4, 60)  # shown to the reviewer in bundles of 15 (review.model.BATCH)
+_BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+class AppError(Exception):
+    pass
+
+
+def default_library() -> Path:
+    return Path.home() / "TechBook"
+
+
+def clean_name(name: str) -> str:
+    """A file name from the browser, safe as a name in the book's folder: no folders,
+    no characters Windows refuses, at most 120 characters, ending in .pdf."""
+    base = re.split(r"[\\/]", name or "")[-1]
+    stem = base[:-4] if base.lower().endswith(".pdf") else base
+    stem = _BAD_NAME.sub("_", stem).strip(" .")[:120].strip(" .")
+    if not stem or stem.upper().split(".")[0] in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+        stem = f"book-{stem}" if stem else "book"
+    return stem + ".pdf"
+
+
+class Library:
+    """The books on disk and the conversion queue."""
+
+    def __init__(self, root: Path, tables: str | None = None, convert_opts: dict | None = None):
+        from techbook import externals
+
+        self.convert_opts = convert_opts or {}
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.cache = self.root / ".cache"
+        self.tables = tables or ("hybrid" if externals.is_file(externals.docling()) else "native")
+        self.lock = threading.Lock()
+        self.jobs: dict[str, dict] = {}  # id -> {"state": queued|running|failed, ...}
+        self.queue: queue.Queue[str] = queue.Queue()
+        self.reviews: dict[str, str] = {}
+        self.review_errors: dict[str, str] = {}  # id -> why the last model review stopped
+        self.cancels: dict[str, threading.Event] = {}  # id -> set to stop the model review that runs
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    # ------------------------------------------------------------------ books
+
+    def _dir(self, book_id: str) -> Path:
+        d = self.root / book_id
+        if not (d / "book.json").is_file():
+            raise AppError("no such book")
+        return d
+
+    def _meta(self, d: Path) -> dict:
+        return json.loads((d / "book.json").read_text(encoding="utf-8"))
+
+    def pdf(self, book_id: str) -> Path:
+        d = self._dir(book_id)
+        return d / self._meta(d)["file"]
+
+    def add(self, name: str, stream, length: int) -> str:
+        """Store an uploaded PDF; the same PDF again gives the same book."""
+        import hashlib
+
+        if length <= 0 or length > MAX_UPLOAD:
+            raise AppError("the file is empty or larger than 2 GB")
+        tmp = self.root / f".upload-{secrets.token_hex(6)}"
+        digest, left = hashlib.sha256(), length
+        try:
+            with tmp.open("wb") as fh:
+                head = b""
+                while left:
+                    chunk = stream.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise AppError("the upload was cut off")
+                    if len(head) < 5:
+                        head += chunk[:5]
+                    digest.update(chunk)
+                    fh.write(chunk)
+                    left -= len(chunk)
+            if not head.startswith(b"%PDF-"):
+                raise AppError("this is not a PDF")
+            book_id = digest.hexdigest()[:16]
+            d = self.root / book_id
+            if (d / "book.json").is_file():
+                return book_id
+            d.mkdir(exist_ok=True)
+            file = clean_name(name)
+            tmp.replace(d / file)
+            (d / "book.json").write_text(json.dumps({"name": name[:300], "file": file, "added": time.time()}, ensure_ascii=False),
+                                         encoding="utf-8")
+            return book_id
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def books(self) -> list[dict]:
+        out = []
+        for d in self.root.iterdir():
+            if not (d / "book.json").is_file():
+                continue
+            meta = self._meta(d)
+            book = {"id": d.name, "name": meta["name"], "added": meta["added"]}
+            with self.lock:
+                job = dict(self.jobs.get(d.name) or {})
+            book.update(job or self._result(d))
+            if not job and d.name in self.review_errors:
+                book["model_review_error"] = self.review_errors[d.name]
+            out.append(book)
+        return sorted(out, key=lambda b: -b["added"])
+
+    def _result(self, d: Path) -> dict:
+        """What the last conversion left in ``out/``."""
+        out = d / "out"
+        kept = out / "kept-pdf.json"
+        if kept.is_file():
+            return {"state": "kept", "message": json.loads(kept.read_text(encoding="utf-8")).get("message", "")}
+        status_file = out / "run-status.json"
+        if not status_file.is_file():
+            return {"state": "new"}
+        status = json.loads(status_file.read_text(encoding="utf-8"))
+        if status["execution"]["status"] == "FAILED":
+            return {"state": "failed", "message": "the PDF could not be converted"}
+        try:
+            qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            qa = {}
+        from techbook.convert import epub_path
+
+        epub = epub_path(out)
+        try:
+            mr = json.loads((out / "model-review.json").read_text(encoding="utf-8"))
+            reviewed = {k: len(mr.get(k) or []) for k in ("accepted", "rejected", "unresolved", "withdrawn", "pages", "rechecked")}
+            unchecked = mr.get("recheck_error")  # the corrections are in the book without their second look
+        except (OSError, ValueError):
+            reviewed = unchecked = None
+        return {"state": "done", "model_review": reviewed, **({"model_review_unchecked": str(unchecked)} if unchecked else {}), "conformance": status["conformance"]["status"], "epub": epub.name if epub.is_file() else None,
+                "epub_size": epub.stat().st_size if epub.is_file() else 0,
+                "pages": [i + 1 for i in (qa.get("preservation") or {}).get("pages") or []],
+                "corrections": len(qa.get("overrides_applied") or []), "corrections_held": len(qa.get("overrides_held") or []),
+                "check_failed": status.get("exit_code") == 4}
+
+    def epub(self, book_id: str) -> tuple[Path, str]:
+        from techbook.convert import epub_path
+
+        d = self._dir(book_id)
+        epub = epub_path(d / "out")
+        if not epub.is_file():
+            raise AppError("this book has no EPUB yet")
+        return epub, Path(self._meta(d)["file"]).stem + ".epub"
+
+    # ------------------------------------------------------------------ jobs
+
+    def enqueue(self, book_id: str, profile: str = "default", tables: str | None = None, force: bool = False,
+                ocr: str | None = None) -> dict:
+        self._dir(book_id)
+        if profile not in ("default", "compact"):
+            raise AppError("profile must be default or compact")
+        if tables not in (None, "hybrid", "native"):
+            raise AppError("tables must be hybrid or native")
+        if ocr not in (None, *ocr_engine.LANGUAGES):
+            raise AppError("ocr must be one of " + ", ".join(ocr_engine.LANGUAGES))
+        with self.lock:
+            if self.jobs.get(book_id, {}).get("state") in ("queued", "running"):
+                return self.jobs[book_id]
+            self.jobs[book_id] = {"state": "queued", "options": {"profile": profile, "tables": tables or self.tables, "force": bool(force), "ocr": ocr}}
+            job = self.jobs[book_id]
+            self.review_errors.pop(book_id, None)
+        self.queue.put(book_id)
+        return job
+
+    def enqueue_model_review(self, book_id: str, pages: int = 12, page_list: str | None = None, recheck: bool = True) -> dict:
+        """Queue a model review of a converted book (ADR-084, ADR-089): the reviewer
+        model, run through Claude Code on this computer, compares pages with the source
+        and its corrections are applied to the book. The pages are ``pages`` ones picked
+        here, or those of ``page_list`` ("33, 365-369", counted from 1). With ``recheck``
+        the corrected pages are looked at once more and a wrong correction is taken back."""
+        from techbook import externals
+        from techbook.review import model
+
+        d = self._dir(book_id)
+        chosen = None
+        if page_list is not None and str(page_list).strip():
+            try:
+                chosen = model.parse_pages(str(page_list))
+            except model.ModelReviewError as exc:
+                raise AppError(str(exc)) from None
+            if len(chosen) > REVIEW_PAGES[1]:
+                raise AppError(f"at most {REVIEW_PAGES[1]} pages in one review")
+        elif not isinstance(pages, int) or isinstance(pages, bool) or not REVIEW_PAGES[0] <= pages <= REVIEW_PAGES[1]:
+            raise AppError(f"pages must be {REVIEW_PAGES[0]} to {REVIEW_PAGES[1]}")
+        if externals.claude() is None:
+            raise AppError("Claude Code is not installed on this computer")
+        with self.lock:
+            if self.jobs.get(book_id, {}).get("state") in ("queued", "running"):
+                return self.jobs[book_id]
+            if self._result(d)["state"] != "done":
+                raise AppError("convert the book first")
+            self.jobs[book_id] = {"state": "queued", "kind": "review", "options": {"pages": pages, "page_list": chosen, "recheck": recheck is not False}}
+            job = self.jobs[book_id]
+            self.review_errors.pop(book_id, None)
+        self.queue.put(book_id)
+        return job
+
+    def cancel(self, book_id: str) -> dict:
+        """Stop what is queued or running for a book (ADR-092). A job that waits is taken
+        off the queue. A model review that runs is stopped: its models are ended and
+        the book stays as it was, unless the corrections are already in it, in which
+        case only their second look is left out. A conversion that runs is not stopped."""
+        self._dir(book_id)
+        with self.lock:
+            job = self.jobs.get(book_id)
+            if not job or job.get("state") not in ("queued", "running"):
+                raise AppError("nothing is waiting or running for this book")
+            if job["state"] == "queued":
+                self.jobs.pop(book_id)  # the worker passes over an id with no job
+                return {"cancelled": "queued"}
+            if job.get("kind") != "review":
+                raise AppError("a conversion that runs cannot be stopped")
+            job["cancelling"] = True
+            self.cancels[book_id].set()
+            return {"cancelled": "running"}
+
+    def _worker(self) -> None:
+        while True:
+            book_id = self.queue.get()
+            try:
+                self._run(book_id)
+            finally:
+                self.queue.task_done()
+
+    def _run(self, book_id: str) -> None:
+        from techbook.convert import convert
+        from techbook.preflight import inspect_pdf
+
+        with self.lock:
+            job = self.jobs.get(book_id)
+            if job is None or job.get("state") != "queued":
+                return  # cancelled while it waited
+            job.update(state="running", started=time.time())
+            if job.get("kind") == "review":
+                self.cancels[book_id] = threading.Event()
+        if job.get("kind") == "review":
+            return self._run_model_review(book_id, job)
+        try:
+            pdf = self.pdf(book_id)
+            job["page_count"] = inspect_pdf(pdf, max_pages=1)["document"]["page_count"]
+            opts = job["options"]
+            out = self.root / book_id / "out"
+            # the corrections made in the review page stay with the book (ADR-076); one whose
+            # block is no longer the same is set aside by the conversion (ADR-075)
+            corrections = out.with_name(out.name + ".overrides.json")
+            convert(pdf, out, cache_dir=self.cache, tables=opts["tables"], overrides=corrections if corrections.is_file() else None,
+                    profile=None if opts["profile"] == "default" else opts["profile"], force=opts["force"], ocr=opts.get("ocr"), **self.convert_opts)
+            with self.lock:
+                self.jobs.pop(book_id, None)
+        except Exception as exc:  # noqa: BLE001 - shown on the page; the app keeps serving
+            with self.lock:
+                self.jobs[book_id] = {"state": "failed", "message": f"{type(exc).__name__}: {exc}"}
+
+    def _run_model_review(self, book_id: str, job: dict) -> None:
+        """Bundle, reviewer, apply. The corrections join the book's own corrections file
+        and the book is rebuilt in place, so the review page and 'convert again' see
+        them. Whatever stops the review, the book stays as it was."""
+        import shutil
+
+        from techbook.review import busy, model
+
+        d = self.root / book_id
+        out, work = d / "out", d / "review"
+        corrections = out.with_name(out.name + ".overrides.json")
+        try:
+            pdf = self.pdf(book_id)
+            shutil.rmtree(work, ignore_errors=True)
+            opts = job["options"]
+
+            def progress(phase: str, pages: int) -> None:
+                job.update(phase=phase, page_count=pages)
+
+            # held from before the corrections are read until they are written or put back:
+            # the review page saves none meanwhile, so none is lost
+            with busy.hold(out, "model review"):
+                before = corrections.read_bytes() if corrections.is_file() else None
+                try:
+                    model.review_book(out, pdf, work, pages=opts.get("page_list"), auto=opts["pages"], recheck=opts.get("recheck", True),
+                                      base=corrections if before is not None else None, cache=self.cache, progress=progress,
+                                      cancel=self.cancels[book_id])
+                except BaseException:
+                    if before is None:
+                        corrections.unlink(missing_ok=True)
+                    else:
+                        corrections.write_bytes(before)
+                    raise
+        except Exception as exc:  # noqa: BLE001 - shown on the page; the app keeps serving
+            with self.lock:
+                self.review_errors[book_id] = "cancelled" if isinstance(exc, model.ReviewCancelled) else f"{type(exc).__name__}: {exc}"
+        finally:
+            with self.lock:
+                self.jobs.pop(book_id, None)
+                self.cancels.pop(book_id, None)
+
+    def wait(self) -> None:
+        """Until the queue is empty (tests)."""
+        self.queue.join()
+
+    # ------------------------------------------------------------------ review
+
+    def review(self, book_id: str) -> str:
+        """Start (once) a review server for the book; its URL."""
+        from techbook.review.server import ReviewApp, ReviewError, make_server
+
+        with self.lock:
+            if book_id in self.reviews:
+                return self.reviews[book_id]
+        d = self._dir(book_id)
+        try:
+            review = ReviewApp(d / "out", self.pdf(book_id), cache_dir=self.cache, title=self._meta(d)["name"])
+        except ReviewError as exc:
+            raise AppError(str(exc)) from None
+        server = make_server(review)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        with self.lock:
+            self.reviews[book_id] = url
+        return url
+
+    def state(self) -> dict:
+        from techbook import externals
+
+        return {"library": str(self.root), "now": time.time(), "books": self.books(), "default_tables": self.tables,
+                "ocr": {"available": ocr_engine.available(), "languages": list(ocr_engine.LANGUAGES)},
+                "tools": [{"tool": t["tool"], "found": t["found"], "without": t["without"]} for t in externals.report()]}
+
+
+def _handler(lib: Library, token: str, port_ref: list[int]):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "techbook-app"
+
+        def log_message(self, *_):  # quiet
+            pass
+
+        def _host_ok(self) -> bool:
+            host = (self.headers.get("Host") or "").lower()
+            return host in {f"127.0.0.1:{port_ref[0]}", f"localhost:{port_ref[0]}"}
+
+        def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, data) -> None:
+            self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def do_GET(self):  # noqa: N802
+            if not self._host_ok():
+                return self._json(403, {"error": "forbidden host"})
+            path = self.path.split("?", 1)[0]
+            try:
+                if path == "/":
+                    page = PAGE_HTML.replace("__TOKEN__", token).replace("__LIBRARY__", html.escape(str(lib.root)))
+                    return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                if path == "/api/state":
+                    return self._json(200, lib.state())
+                m = _EPUB.match(path)
+                if m:
+                    epub, name = lib.epub(m.group(1))
+                    ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "_")
+                    disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+                    return self._send(200, epub.read_bytes(), "application/epub+zip", {"Content-Disposition": disposition})
+            except AppError as exc:
+                return self._json(404, {"error": str(exc)})
+            return self._json(404, {"error": "not found"})
+
+        def do_POST(self):  # noqa: N802
+            if not self._host_ok():
+                return self._json(403, {"error": "forbidden host"})
+            if not secrets.compare_digest(self.headers.get("X-App-Token", ""), token):
+                return self._json(403, {"error": "missing or wrong token"})
+            path = self.path.split("?", 1)[0]
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                if path == "/api/upload":
+                    book_id = lib.add(unquote(self.headers.get("X-File-Name") or "book.pdf"), self.rfile, length)
+                    return self._json(200, {"id": book_id})
+                if length > MAX_BODY:
+                    return self._json(413, {"error": "request too large"})
+                raw = self.rfile.read(length) if length else b"{}"
+                try:
+                    payload = json.loads(raw.decode("utf-8") or "{}")
+                except ValueError:
+                    return self._json(400, {"error": "body is not JSON"})
+                if not isinstance(payload, dict):
+                    raise AppError("expected a JSON object")
+                m = _CONVERT.match(path)
+                if m:
+                    return self._json(202, lib.enqueue(m.group(1), profile=payload.get("profile", "default"),
+                                                       tables=payload.get("tables"), force=payload.get("force") is True,
+                                                       ocr=payload.get("ocr") or None))
+                m = _REVIEW.match(path)
+                if m:
+                    return self._json(200, {"url": lib.review(m.group(1))})
+                m = _CANCEL.match(path)
+                if m:
+                    return self._json(200, lib.cancel(m.group(1)))
+                m = _MODEL_REVIEW.match(path)
+                if m:
+                    return self._json(202, lib.enqueue_model_review(m.group(1), pages=payload.get("pages", 12), page_list=payload.get("page_list"),
+                                                                    recheck=payload.get("recheck") is not False))
+            except AppError as exc:
+                return self._json(400, {"error": str(exc)})
+            return self._json(404, {"error": "not found"})
+
+        def do_PUT(self):  # noqa: N802
+            return self._json(405, {"error": "method not allowed"})
+
+        do_DELETE = do_PATCH = do_PUT
+
+    return Handler
+
+
+def make_server(lib: Library, port: int = 0, token: str | None = None) -> tuple[ThreadingHTTPServer, str]:
+    """Bind to 127.0.0.1 only; port 0 picks a free one. Returns the server and its token."""
+    token = token or secrets.token_urlsafe(24)
+    port_ref = [port]
+    server = ThreadingHTTPServer(("127.0.0.1", port), _handler(lib, token, port_ref))
+    port_ref[0] = server.server_address[1]
+    return server, token
+
+
+def serve(lib: Library, port: int = 0, open_browser: bool = True) -> None:
+    server, _ = make_server(lib, port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"techbook app: {url}  (library {lib.root}; Ctrl+C to stop)", flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

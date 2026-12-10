@@ -63,7 +63,7 @@ def suggest(f: dict) -> tuple[int, str]:
 
 def _suggest(f: dict) -> tuple[int, str]:
     if f["text_chars_per_page"] < TEXT_CHARS_PER_PAGE:
-        return 3, f"{f['text_chars_per_page']:.0f} characters of text per page: scanned pages without a text layer (OCR is a later step, FR-023)"
+        return 3, f"{f['text_chars_per_page']:.0f} characters of text per page: scanned pages without a text layer (convert with --ocr to read them, ADR-086)"
     if f["figure_area_share"] >= AREA_SHARE:
         return 3, f"figures cover {f['figure_area_share']:.0%} of the page area (>= {AREA_SHARE:.0%})"
     if f["figure_heavy_pages"] >= HEAVY_SHARE:

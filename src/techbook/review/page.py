@@ -62,7 +62,7 @@ PAGE_HTML = r"""<!doctype html>
 <header>
   <h1>__TITLE__</h1>
   <button id="prev" title="이전 쪽">◀</button>
-  <label>쪽 <input id="pageno" type="number" min="0" style="width:5em"></label>
+  <label>쪽 <input id="pageno" type="number" min="1" style="width:5em"></label>
   <span id="pagecount"></span>
   <button id="next" title="다음 쪽">▶</button>
   <button id="draw" title="원본 쪽에 사각형을 끌어 그림·표·코드로 지정합니다">영역 지정</button>
@@ -86,6 +86,9 @@ PAGE_HTML = r"""<!doctype html>
     <section><h2>보존 검사가 표시한 쪽 <span id="flagcount"></span></h2>
       <div class="actions"><select id="flags" style="flex:1; min-width:14em"></select><button id="flagnext">다음 표시</button></div>
       <div id="pageflags" class="id"></div>
+    </section>
+    <section id="unresolvedbox" hidden><h2>검수 모델이 고치지 못한 곳 <span id="unresolvedcount"></span></h2>
+      <div id="unresolved"></div>
     </section>
     <section><h2>이 쪽의 블록</h2><div id="blocks"></div></section>
     <section><h2>교정 목록 (다시 만들기 때 적용)</h2><div id="ovs"></div></section>
@@ -112,11 +115,13 @@ function showError(e) { $("err").textContent = e ? String(e.message || e) : ""; 
 async function load(keepPage) {
   book = await api("/api/book");
   if (!keepPage) pageIdx = 0;
-  $("pageno").max = book.pages.length - 1;
-  $("pagecount").textContent = `/ ${book.pages.length - 1}`;
+  const last = book.pages.length ? book.pages[book.pages.length - 1].index + 1 : 0;  // pages are shown counted from 1 (ADR-058)
+  $("pageno").max = last;
+  $("pagecount").textContent = `/ ${last}`;
   renderStatus(book.status);
   renderOverrides();
   renderFlags();
+  renderUnresolved();
   showPage(pageIdx);
 }
 function currentPage() { return book.pages[pageIdx]; }
@@ -125,13 +130,14 @@ function blocksOnPage(p) { return book.blocks.filter(b => b.spans.some(s => s.pa
 function showPage(i) {
   pageIdx = Math.max(0, Math.min(book.pages.length - 1, i));
   const p = currentPage();
-  $("pageno").value = pageIdx;
+  $("pageno").value = p.index + 1;
   const img = $("pageimg");
   img.onload = drawBoxes;
   img.src = `/api/page/${p.index}.png`;
   renderBlocks();
 }
 function drawBoxes() {
+  if (!book) return;  // a resize before the book is loaded
   const stage = $("stage"), img = $("pageimg"), p = currentPage();
   stage.querySelectorAll(".box").forEach(n => n.remove());
   const k = img.clientWidth / p.width;
@@ -193,7 +199,7 @@ function endDrag() {
   if (d.el) d.el.remove();
   if (!d.bbox || d.bbox[2] - d.bbox[0] < 4 || d.bbox[3] - d.bbox[1] < 4) return;
   pending = {page: currentPage().index, bbox: d.bbox.map(v => Math.round(v * 100) / 100)};
-  $("regioninfo").textContent = `쪽 ${pending.page}, [${pending.bbox.map(v => v.toFixed(0)).join(", ")}] pt`;
+  $("regioninfo").textContent = `쪽 ${pending.page + 1}, [${pending.bbox.map(v => v.toFixed(0)).join(", ")}] pt`;
   $("regionform").hidden = false;
   drawRegions();
 }
@@ -257,7 +263,23 @@ function renderFlags() {
   const first = document.createElement("option"); first.value = ""; first.textContent = pages.length ? "쪽 고르기" : "표시된 쪽 없음"; sel.append(first);
   for (const p of pages) {
     const kinds = [...new Set(book.flags.filter(f => f.page === p).map(f => FLAG_LABEL[f.rule] || f.rule))];
-    const o = document.createElement("option"); o.value = p; o.textContent = `쪽 ${p}: ${kinds.join(", ")}`; sel.append(o);
+    const o = document.createElement("option"); o.value = p; o.textContent = `쪽 ${p + 1}: ${kinds.join(", ")}`; sel.append(o);
+  }
+}
+function renderUnresolved() {
+  const list = book.unresolved || [], box = $("unresolved");
+  $("unresolvedbox").hidden = !list.length;
+  $("unresolvedcount").textContent = `(${list.length}건)`;
+  box.textContent = "";
+  for (const u of list) {
+    const row = document.createElement("div"); row.className = "ov";
+    const go = document.createElement("button"); go.textContent = `쪽 ${u.page + 1}`;
+    const inBook = book.pages.some(x => x.index === u.page);
+    go.disabled = !inBook;
+    go.onclick = () => { gotoIndex(u.page); if (u.block_id && book.blocks.some(b => b.id === u.block_id)) { select(u.block_id, true); drawBoxes(); } };
+    const what = document.createElement("span"); what.textContent = u.problem;
+    row.append(go, what);
+    box.append(row);
   }
 }
 function gotoIndex(p) { const i = book.pages.findIndex(x => x.index === p); if (i >= 0) { setDrawing(false); showPage(i); } }
@@ -275,10 +297,13 @@ function renderOverrides() {
     const what = document.createElement("span");
     what.textContent = `${ACTION_LABEL[ov.action] || ov.action} `;
     const target = document.createElement("code");
-    target.textContent = ov.block_id || (ov.action === "set_region" ? `쪽 ${ov.page_index} ${REGION_LABEL[ov.region_kind]}` : `쪽 ${ov.page_index}`);
+    target.textContent = ov.block_id || (ov.action === "set_region" ? `쪽 ${ov.page_index + 1} ${REGION_LABEL[ov.region_kind]}` : `쪽 ${ov.page_index + 1}`);
+    const held = (book.held || []).find(h => h.override_id === ov.id);
+    const mark = document.createElement("span"); mark.className = "flag";
+    if (held) { mark.textContent = "보류: 블록이 달라져 적용하지 않음"; mark.title = held.reason; }
     const undo = document.createElement("button"); undo.textContent = "되돌리기";
     undo.onclick = async () => { try { await api(`/api/overrides/${ov.id}/delete`, {}); await load(true); } catch (e) { showError(e); } };
-    row.append(what, target, undo);
+    row.append(what, target, mark, undo);
     box.append(row);
   }
 }
@@ -312,7 +337,7 @@ $("regionsave").onclick = saveRegion;
 $("flags").onchange = () => { if ($("flags").value !== "") gotoIndex(Number($("flags").value)); };
 $("flagnext").onclick = () => { const cur = currentPage().index, nxt = flagPages().find(p => p > cur); if (nxt !== undefined) gotoIndex(nxt); };
 $("regioncancel").onclick = () => setDrawing(false);
-$("pageno").onchange = () => { setDrawing(false); showPage(Number($("pageno").value)); };
+$("pageno").onchange = () => gotoIndex(Number($("pageno").value) - 1);
 $("rebuild").onclick = rebuild;
 $("reparse").onclick = () => correct({action:"reparse_page", page_index:currentPage().index, engine:"docling"});
 window.onresize = drawBoxes;

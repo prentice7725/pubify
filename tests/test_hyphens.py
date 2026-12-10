@@ -28,6 +28,20 @@ def test_a_line_ending_in_a_hyphen_joins_with_a_mark():
     assert text == "a regular expres" + native.BREAK_HYPHEN + "sion matches"
 
 
+def test_a_url_broken_at_the_line_end_is_joined_without_a_space():
+    """A URL that runs over the line end is one address (ADR-080): the space the join
+    put in ("https://aws. amazon.com/") gave a link that does not open. A URL that
+    ends its line before ordinary words keeps the space."""
+    join = lambda a, b, raw=None: native._text_of([_line(a, 100, raw=raw), _line(b, 86)])  # noqa: E731
+    assert join("솔루션 사이트(https://aws.", "amazon.com/ko/solutions/)를 참조한다.") == "솔루션 사이트(https://aws.amazon.com/ko/solutions/)를 참조한다."
+    assert join("https://github.com/x/blob/maste", "r/src/a.ts", raw="https://github.com/x/blob/maste ") == "https://github.com/x/blob/master/src/a.ts"
+    assert join("https://martinfowler.com/bliki/", "SyntheticMonitoring.html을 참고하라.") == "https://martinfowler.com/bliki/SyntheticMonitoring.html을 참고하라."
+    assert join("see https://example.com/docs", "for details.") == "see https://example.com/docs for details."
+    assert join("read https://example.com.", "Next comes the rest.") == "read https://example.com. Next comes the rest."
+    assert join("https://github.com/a/one", "https://github.com/b/two") == "https://github.com/a/one https://github.com/b/two"
+    assert join("https://example.com/tree/", "main is the branch") == "https://example.com/tree/ main is the branch"
+
+
 def test_a_hyphen_before_a_space_or_a_capital_is_left_alone():
     assert native._text_of([_line("pre-", 100, raw="pre- "), _line("and post-processing", 86)]) == "pre- and post-processing"
     assert native._text_of([_line("see the Hg-", 100), _line("Git bridge", 86)]) == "see the Hg- Git bridge"

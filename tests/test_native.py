@@ -103,6 +103,18 @@ def test_grid_unit_ignores_missing_space_glyphs():
     assert _grid_unit([9.0]) is None
 
 
+def test_grid_unit_is_not_the_width_of_narrow_punctuation():
+    """A coding face whose "<", "," and ">" step 3.17pt and every other glyph 4.25pt: the
+    cell is 4.25pt. Taken as 3.17pt, one space became two ("public  class")."""
+    from techbook.engines.native import _grid_unit
+
+    assert _grid_unit([4.25] * 24 + [3.17] * 3) == pytest.approx(4.25)
+    assert _grid_unit([4.25] * 6 + [3.17] * 2 + [8.5] * 2) == pytest.approx(4.25)
+    # "6 -> 2": steps of 2, 1 and 2 cells; the one-cell step alone does not show the cell,
+    # and the two-cell steps are not it
+    assert _grid_unit([8.5, 4.25, 8.5]) is None
+
+
 def test_code_layouts(m0b_dir):
     from tests.fixtures.synthetic_m0b.make_fixtures import DOUBLE_SPACED, OUTPUT_LINES
 
@@ -158,6 +170,80 @@ def test_command_box_and_box_label(m0b_dir):
     assert codes[label["content"]["target_block_id"]] == "\n".join(OUTPUT_LINES) + "\n"
 
 
+def test_a_long_command_box_keeps_its_output_lines(tmp_path):
+    """A command and its output between two rules, in a proportional font, taller than
+    eight lines (AWSとTerraformで学ぶKubernetes): one code block, each output line on its
+    own line, a line wrapped at the box edge joined again."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.pdfgen import canvas
+
+    lines = ["$ terraform apply", "An execution plan has been generated and is shown below.",
+             "Resource actions are indicated with the following symbols:", "+ create", None,
+             "Terraform will perform the following actions:", None, "...", None,
+             "Do you want to perform these actions?", "Only 'yes' will be accepted to approve.", None,
+             "Enter a value: yes", None,
+             "module.eks.aws_iam_policy.cluster_elb_sl_role_creation[0]: Creating resources now and wai",
+             "ting...", "Apply complete! Resources: 33 added, 0 changed, 0 destroyed."]
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    c.setFont("Helvetica", 10.5)
+    c.drawString(80, 800, "Next, create the cluster with terraform apply and wait for it to finish.")
+    right = 72 + stringWidth(lines[14], "Helvetica", 10) + 1  # the long line fills the box
+    c.setLineWidth(1)
+    c.line(70, 780, right, 780)
+    y = 765
+    c.setFont("Helvetica", 10)
+    for ln in lines:
+        if ln:
+            c.drawString(72, y, ln)
+        y -= 14
+    c.line(70, y + 4, right, y + 4)
+    c.setFont("Helvetica", 10.5)
+    c.drawString(80, y - 20, "The cluster takes about ten minutes to create without any errors.")
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "apply.pdf"
+    pdf.write_bytes(buf.getvalue())
+    blocks = extract(pdf)["ir"]["blocks"]
+    codes = [b for b in blocks if b["kind"] == "code"]
+    assert len(codes) == 1 and not [b for b in blocks if b["kind"] == "heading"]
+    text = codes[0]["content"]["logical_text"]
+    assert text.splitlines()[:4] == lines[:4]
+    assert "\nEnter a value: yes\n" in text and "Creating resources now and waiting...\n" in text
+    assert "\n\nDo you want to perform these actions?\n" in text  # the blank line stays
+
+
+def test_a_listing_and_the_prose_after_it_are_no_command_box(tmp_path):
+    """Two far rules around a listing in Courier and prose in Helvetica (Pro Git 46쪽):
+    the prose is no output of the command."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    c.setLineWidth(1)
+    c.line(60, 790, 530, 790)
+    c.setFont("Courier", 10)
+    c.drawString(64, 774, "$ git rm README.md")
+    c.drawString(64, 760, "$ git add README")
+    c.setFont("Helvetica", 10.5)
+    for k in range(12):
+        c.drawString(64, 730 - 15 * k, f"Git figures out that it is a rename implicitly, so line {k} of the prose goes on.")
+    c.line(60, 530, 530, 530)
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "listing.pdf"
+    pdf.write_bytes(buf.getvalue())
+    blocks = extract(pdf)["ir"]["blocks"]
+    assert not any("prose goes on" in b["content"].get("logical_text", "") for b in blocks if b["kind"] == "code")
+    assert any("line 0 of the prose" in b["content"].get("text", "") for b in blocks)
+
+
 def test_control_characters_become_replacement_chars(monkeypatch):
     from techbook.engines import native
 
@@ -197,6 +283,7 @@ def test_font_name_classes():
     from techbook.engines.native import _BOLD_NAME, _MONO_NAME
 
     assert _MONO_NAME.search("Sarasa-Fixed-K-Regular") and _MONO_NAME.search("D2Coding")
+    assert _MONO_NAME.search("NanumGothicCoding") and _MONO_NAME.search("NanumGothicCoding-Bold")  # ADR-060
     assert not _MONO_NAME.search("SpoqaHanSansNeo-Regular") and not _MONO_NAME.search("MaruBuriot-Light")
     assert _BOLD_NAME.search("SpoqaHanSansNeo-Bold") and _BOLD_NAME.search("HelveticaNeueLTPro-HvCn")
     assert not _BOLD_NAME.search("SpoqaHanSansNeo-Medium") and not _BOLD_NAME.search("NotoSansCJKkr-Regular")
@@ -530,6 +617,166 @@ def _card_page(tmp_path, background) -> "Path":
     return pdf
 
 
+def _split_box_pdf(tmp_path):
+    """Three pages: a command box cut by the end of page 1 and ended at the top of
+    page 2, then a heading over a rule at the top of page 3 after a page of prose."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    prose = "Kubernetes scales the pods of a deployment when the load on them grows over time."
+    out = ["NAME READY STATUS RESTARTS AGE"] + [f"front-end-6f5fc69d6-{k:02d} 1/1 Running 0 2m31s" for k in range(14)]
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    c.setLineWidth(1)
+    c.setFont("Helvetica", 10.5)
+    for k in range(12):
+        c.drawString(72, 800 - 15 * k, prose)
+    c.line(70, 300, 525, 300)
+    c.setFont("Helvetica", 9)
+    for k, ln in enumerate(["$ kubectl get pods -n sock-shop"] + out[:15]):
+        c.drawString(72, 285 - 13 * k, ln)
+    c.showPage()
+    c.setFont("Helvetica", 9)
+    for k in range(4):
+        c.drawString(72, 800 - 13 * k, f"front-end-6f5fc69d6-x{k} 1/1 Running 0 4m34s")
+    c.line(70, 745, 525, 745)
+    c.setFont("Helvetica", 10.5)
+    for k in range(12):
+        c.drawString(72, 720 - 15 * k, prose)
+    c.showPage()
+    c.setFont("Helvetica-Bold", 20)
+    c.drawString(72, 720, "Scaling the nodes")
+    c.line(70, 705, 525, 705)
+    c.setFont("Helvetica", 10.5)
+    for k in range(12):
+        c.drawString(72, 680 - 15 * k, prose)
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "split.pdf"
+    pdf.write_bytes(buf.getvalue())
+    return pdf
+
+
+def test_a_command_box_cut_by_the_page_end_is_one_block(tmp_path):
+    """ADR-071: the box opened under the last rule of page 1 and closed by the first
+    rule of page 2 (AWSとTerraformで学ぶKubernetes 67·110·161쪽) is one code block."""
+    from techbook import cleanup
+
+    pdf = _split_box_pdf(tmp_path)
+    ir = extract(pdf)["ir"]
+    assert cleanup.join_code_across_pages(ir) == 1
+    codes = [b for b in ir["blocks"] if b["kind"] == "code"]
+    assert len(codes) == 1 and [s["page_index"] for s in codes[0]["source_spans"]] == [0, 1]
+    text = codes[0]["content"]["logical_text"].splitlines()
+    assert text[0] == "$ kubectl get pods -n sock-shop" and len(text) == 20
+    assert text[-1] == "front-end-6f5fc69d6-x3 1/1 Running 0 4m34s"
+    # each part is read alike when its page is extracted alone
+    top = [b for b in extract(pdf, pages=[1])["ir"]["blocks"] if b["kind"] == "code"]
+    assert len(top) == 1 and top[0]["content"]["logical_text"].startswith("front-end-6f5fc69d6-x0")
+    # a heading over a rule at the top of a page is no part of a box
+    page3 = extract(pdf, pages=[2])["ir"]["blocks"]
+    assert [b["kind"] for b in page3][0] == "heading" and not [b for b in page3 if b["kind"] == "code"]
+
+
+def test_an_appendix_opener_reads_label_letter_and_title(tmp_path):
+    """ADR-073: "APPENDIX", a giant "B" across the title and a two-line title read as
+    one heading in that order, spaced (KO-TERRAFORM, page 356)."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    c.setFont("Helvetica", 15.7)
+    c.drawString(57, 530, "APPENDIX")
+    c.setFont("Times-Roman", 165)
+    c.drawString(130, 521, "B")
+    c.setFont("Helvetica", 32.7)
+    c.drawString(59, 484, "How does a team")
+    c.drawString(57, 451, "work on one state?")
+    c.setFont("Helvetica", 11)
+    for k in range(10):
+        c.drawString(57, 400 - 15 * k, "When several people share one project and one environment, they share its state.")
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "opener.pdf"
+    pdf.write_bytes(buf.getvalue())
+    heads = [b["content"]["text"] for b in extract(pdf)["ir"]["blocks"] if b["kind"] == "heading"]
+    assert heads[0] == "APPENDIX B How does a team work on one state?"
+
+
+def test_a_rectangle_the_height_of_the_page_is_no_code_box(tmp_path):
+    """ADR-072: a page background from the bottom edge to the top edge is no container:
+    the prose under the listing box drawn on it stays prose (AWSとTerraformで学ぶ
+    Kubernetes 80쪽)."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    c.setFillGray(0.97)
+    c.rect(60, 0, 475, 842, stroke=0, fill=1)
+    c.setFillGray(0.9)
+    c.rect(66, 740, 463, 102, stroke=0, fill=1)
+    c.setFillGray(0)
+    c.setFont("Courier", 10)
+    for k, ln in enumerate(["        args: [\"s3\", \"ls\"]", "      restartPolicy: Never", "  backoffLimit: 0"]):
+        c.drawString(72, 820 - 14 * k, ln)
+    c.setFont("Helvetica", 10.5)
+    for k, ln in enumerate(["spec.serviceAccountName names the service account of the pod.",
+                            "With it, the pod may list the S3 buckets of the account.", "Nothing else is needed."]):
+        c.drawString(72, 700 - 15 * k, ln)
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "background.pdf"
+    pdf.write_bytes(buf.getvalue())
+    blocks = extract(pdf)["ir"]["blocks"]
+    codes = [b for b in blocks if b["kind"] == "code"]
+    assert len(codes) == 1 and "restartPolicy" in codes[0]["content"]["logical_text"]
+    assert "Nothing else" not in codes[0]["content"]["logical_text"]
+    assert any(b["kind"] == "paragraph" and "service account" in b["content"]["text"] for b in blocks)
+
+
+def test_a_page_background_cut_into_strips_is_no_figure(tmp_path):
+    """A page background set as nine bands stacked edge to edge (a light header band, then
+    white) under a page of prose is the background, not nine figures (KO-AISEC)."""
+    import io
+
+    from PIL import Image
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    from techbook import tiers
+
+    pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    w, h = A4
+    band = h / 9
+    for k in range(9):
+        img = Image.new("RGB", (100, 20), (220, 232, 245) if k == 8 else (255, 255, 255))
+        c.drawImage(ImageReader(img), 0, k * band, w, band)
+    c.setFont("HYSMyeongJo-Medium", 11)
+    for k in range(20):
+        c.drawString(60, 720 - 18 * k, f"공격 대상이 되는 모델의 사전 지식에 따라 분류하는 본문의 긴 줄 {k}번입니다.")
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "bands.pdf"
+    pdf.write_bytes(buf.getvalue())
+    ir = extract(pdf)["ir"]
+    assert not [b for b in ir["blocks"] if b["kind"] == "figure"]
+    assert any("긴 줄 0번" in b["content"].get("text", "") for b in ir["blocks"])
+    assert tiers.features(ir)["figure_area_share"] == 0
+
+
 def test_plain_card_background_is_not_a_figure_but_a_photo_is(tmp_path):
     """Short star rows outnumber the prose lines, but the prose holds most characters:
     over a plain texture the text is read, over a photo the picture stays (TR-M1B-SCP)."""
@@ -799,3 +1046,184 @@ def test_m_plus_monospace_faces_are_code_faces():
 
     assert all(_MONO_NAME.search(n) for n in ("c8bf69+mplus1mn-regular", "mplus-1m-bold", "mplus-2m-light"))
     assert not any(_MONO_NAME.search(n) for n in ("mplus1p-regular", "mplus-2c-light", "MPLUS1p-Bold"))
+
+
+def test_a_line_across_two_ruled_boxes_is_split_per_box():
+    """"파드 파드 파드" under two diagram panels side by side, read as one line of the text
+    layer (BK-B 33쪽): each panel gets its own words as a label (ADR-060)."""
+    from techbook.engines.native import Char, Line, _split_across
+
+    def ch(c, x, space=False):
+        return Char(c, (x, 100, x + 8, 110), x, 100, 10, "Body", False, space)
+
+    ln = Line([ch("가", 60), ch("나", 80, True), ch("다", 300, True), ch("라", 320, True)], "가 나 다 라")
+    left, right = (50, 90, 200, 200), (250, 90, 400, 200)
+    parts = _split_across(ln, [left, right])
+    assert [p.raw for p in parts] == ["가 나", "다 라"]
+    assert _split_across(ln, [left]) is None and _split_across(ln, []) is None
+    assert _split_across(ln, [left, (290, 90, 310, 200)]) is None  # "라" is outside: a label between panels
+
+
+def _panel_page(tmp_path, prose: bool) -> "Path":
+    """A tinted panel behind a section (BK-B 232·234쪽): code in Courier with long lines of
+    prose above and below it, or only a figure caption under the code."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+    c.setFillColorRGB(0.98, 0.94, 0.9)
+    c.rect(80, 120, 420, 640, stroke=0, fill=1)
+    c.setFillColorRGB(0, 0, 0)
+    sentence = "패널 안의 본문 문장이 이 줄에서 길게 이어지며 다음 줄로 넘어간다"
+    y = 730
+    if prose:
+        c.setFont("HYSMyeongJo-Medium", 10)
+        for k in range(3):
+            c.drawString(95, y, f"{sentence} {k}")
+            y -= 16
+    c.setFont("Courier", 9)
+    y -= 10
+    for k in range(6):
+        c.drawString(110, y, f"$ kubectl get pods -n app-{k} -o wide")
+        y -= 13
+    y -= 12
+    c.setFont("HYSMyeongJo-Medium", 10)
+    if prose:
+        for k in range(3):
+            c.drawString(95, y, f"{sentence} {k + 3}")
+            y -= 16
+    else:
+        c.drawString(95, y, "그림 4.2.B 생성된 역할")
+    c.showPage()
+    c.save()
+    pdf = tmp_path / ("panel.pdf" if prose else "panel-caption.pdf")
+    pdf.write_bytes(buf.getvalue())
+    return pdf
+
+
+def test_a_panel_holding_prose_and_a_listing_is_not_one_code_box(tmp_path):
+    """ADR-060: the panel's prose stays text and only the Courier lines are code; a figure
+    caption under the listing in the panel stays a caption."""
+    blocks = extract(_panel_page(tmp_path, prose=True))["ir"]["blocks"]
+    codes = [b for b in blocks if b["kind"] == "code"]
+    assert len(codes) == 1 and "kubectl get pods -n app-0" in codes[0]["content"]["logical_text"]
+    assert "패널" not in codes[0]["content"]["logical_text"]
+    assert sum("패널 안의 본문" in b["content"].get("text", "") for b in blocks if b["kind"] == "paragraph") >= 2
+
+    blocks = extract(_panel_page(tmp_path, prose=False))["ir"]["blocks"]
+    codes = [b for b in blocks if b["kind"] == "code"]
+    assert len(codes) == 1 and "그림" not in codes[0]["content"]["logical_text"]
+    assert any(b["kind"] == "caption" and b["content"]["text"].startswith("그림 4.2.B") for b in blocks)
+
+
+def test_a_font_whose_letters_all_step_alike_is_monospace():
+    """ADR-061: a code face with no monospace name or flag (NanumGothicCoding) is told by
+    its letters' advances; prose letters and tabular digits are not."""
+    from techbook.engines.native import Char, Line, _mark_fixed_by_width
+
+    def line(text, font, width):
+        x, chars, space = 50.0, [], False
+        for ch in text:
+            if ch == " ":
+                x, space = x + width(" "), True
+                continue
+            chars.append(Char(ch, (x, 100, x + width(ch), 110), x, 100, 10, font, False, space))
+            x, space = x + width(ch), False
+        return Line(chars, text)
+
+    def prop(ch):
+        return 2.8 if ch in "iljtfrI.:" else (8.3 if ch in "mwMW" else 5.5)
+
+    code = line("kubectl get pods -n my-namespace --watch --tail=10 --filter", "SomeCodingFace", lambda ch: 6.0)
+    prose = line("the system will monitor every pod in the namespace", "SomeSerif", prop)
+    digits = line("2021-04-16 15:44:26 1234567890", "SomeSerif2", lambda ch: 5.0)
+    _mark_fixed_by_width([code, prose, digits])
+    assert all(c.fixed for c in code.chars)
+    assert not any(c.fixed for c in prose.chars) and not any(c.fixed for c in digits.chars)
+    isbn = line("ISBN 979-11-5768-747-3 (PDF)", "Arial", lambda ch: 3.14)  # one even-pitch line on a back cover
+    _mark_fixed_by_width([isbn])
+    assert not any(c.fixed for c in isbn.chars)
+
+
+def _order_region(text, x, top, kind="paragraph"):
+    from techbook.engines.native import Char, Line, Region
+
+    chars = [Char(c, (x + 6 * i, top - 10, x + 6 * i + 6, top), x + 6 * i, top - 10, 10, "Body", False) for i, c in enumerate(text)]
+    ln = Line(chars, text)
+    return Region(kind, ln.box, [ln])
+
+
+def test_index_columns_whose_gaps_line_up_are_read_column_by_column():
+    """An index in two columns where a letter group ends at the same height in both
+    (BK-B 찾아보기): the left column is read to its end before the right one (ADR-062).
+    A term beside its description stays a row."""
+    from techbook.engines.native import _xy_order
+
+    def group(head, x, top, n):
+        return [_order_region(head, x, top, "heading")] + [_order_region(f"{head.lower()}{i} 123", x, top - 20 - 13.5 * i) for i in range(n)]
+
+    regions = group("A", 60, 700, 3) + group("B", 60, 610, 2) + group("C", 260, 700, 3) + group("D", 260, 610, 2)
+    got = [rg.lines[0].text for rg in _xy_order(regions)]
+    assert [t for t in got if len(t) == 1] == ["A", "B", "C", "D"]
+    assert got.index("a2 123") < got.index("B") < got.index("b1 123") < got.index("C")
+
+    rows = []
+    for n, top in ((1, 700), (2, 600)):
+        rows += [_order_region(f"term{n}", 60, top), _order_region(f"desc{n}a", 200, top), _order_region(f"desc{n}b", 200, top - 30)]
+    assert [rg.lines[0].text for rg in _xy_order(rows)] == ["term1", "desc1a", "desc1b", "term2", "desc2a", "desc2b"]
+
+    from techbook.engines.native import Region
+
+    grid = []  # numbered step photos, three to a row: read row by row
+    for n, (x, top) in enumerate(((60, 700), (200, 700), (340, 700), (60, 450), (200, 450), (340, 450)), 1):
+        grid += [Region("figure", (x, top - 120, x + 100, top)), _order_region(f"step{n} a", x, top - 130), _order_region(f"step{n} b", x, top - 143.5)]
+    assert [rg.lines[0].text[:5] for rg in _xy_order(grid) if rg.lines] == [f"step{n}" for n in range(1, 7) for _ in "ab"]
+
+
+def test_numbered_step_title_over_smaller_panel_text_is_a_heading(tmp_path):
+    """"① ..." larger and in another face than the panel text under it is a step title,
+    even past 40 characters, not the first line of the paragraph (BK-B 232쪽, ADR-063).
+    A numbered item in the face and size of the text under it stays text."""
+    import io
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    serif, sans = "HYSMyeongJo-Medium", "HYGothic-Medium"
+    for f in (serif, sans):
+        pdfmetrics.registerFont(UnicodeCIDFont(f))
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4, invariant=1)
+
+    def line(x, y, text, size, font=serif):
+        c.setFont(font, size)
+        c.drawString(x, y, text)
+
+    body = "이 쪽 본문 글자의 크기와 단의 오른쪽 끝을 정하는 평범한 한국어 문장입니다"
+    for i in range(8):
+        line(60, 800 - 18 * i, body, 12)
+    title = "① EKS 클러스터의 OIDC 공급자 기능을 활성화하고 IAM과 연결"  # 41 chars
+    line(70, 640, title, 11, sans)
+    for i in range(3):
+        line(70, 624 - 14 * i, f"패널 안 글 {i}번 줄은 본문보다 작은 크기로 짜인 단계 설명 문장입니다", 9.5)
+    line(70, 560, "② 같은 글꼴과 크기로 시작하는 번호 항목", 9.5)
+    for i in range(2):
+        line(70, 546 - 14 * i, f"항목 설명 {i}번 줄은 번호 항목과 같은 크기로 이어지는 문장입니다", 9.5)
+    for i in range(4):  # body text again under the panel: its small print is no footnote area
+        line(60, 480 - 18 * i, body, 12)
+    c.showPage()
+    c.save()
+    pdf = tmp_path / "steps.pdf"
+    pdf.write_bytes(buf.getvalue())
+    blocks = extract(pdf)["ir"]["blocks"]
+    assert any(b["kind"] == "heading" and b["content"].get("text") == title for b in blocks)
+    assert any(b["kind"] == "paragraph" and b["content"]["text"].startswith("패널 안 글 0번") for b in blocks)
+    assert not any(b["kind"] == "heading" and b["content"].get("text", "").startswith("②") for b in blocks)

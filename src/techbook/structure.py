@@ -8,11 +8,17 @@ form a front-matter document.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 
 
 def _n(s: str) -> str:
     return "".join(unicodedata.normalize("NFKC", s).split()).lower()
+
+
+def _key(s: str) -> str:
+    """Letters and digits only: the bookmark "1.1.2. 자율성" names the heading "1.1.2 자율성" (ADR-067)."""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s)).casefold()
 
 
 def _text(b: dict) -> str:
@@ -37,12 +43,16 @@ def build_sections(ir: dict, outline_items: list[dict]) -> list[dict]:
             later = [i for p, i in first_on_page.items() if p > pi]
             start = min(later) if later else len(blocks)
         want = _n(it["title"])[:12]
+        loose = _key(it["title"])[:12]
+        if loose.isdigit():
+            loose = ""  # a bare number would match any paragraph that starts with it
         anchor = start
         for j in range(start, len(blocks)):
             b = blocks[j]
             if b["source_spans"][0]["page_index"] != pi:
                 break
-            if b["kind"] in ("heading", "paragraph", "caption", "list") and want and _n(_text(b)).startswith(want):
+            if b["kind"] in ("heading", "paragraph", "caption", "list") and (
+                    (want and _n(_text(b)).startswith(want)) or (loose and _key(_text(b)).startswith(loose))):
                 anchor = j
                 break
         anchor = max(anchor, last)

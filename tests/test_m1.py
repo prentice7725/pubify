@@ -6,19 +6,19 @@ import zipfile
 
 import pytest
 
-from techbook import exitcodes, schemas
-from techbook.cache import StageCache
-from techbook.convert import convert, convert_batch
-from techbook.engines import hybrid
-from techbook.engines.native import extract
-from techbook.preflight import sha256_file
-from techbook.publish.epub import _nested_ol
-from techbook.publish.xhtml import render
-from techbook.qa.checks import epubcheck_available
-from techbook.qa.fidelity import evaluate as fidelity
-from techbook.reader import RecordError, record
-from techbook.structure import build_sections, chapters
-from techbook.convert import epub_path
+from pubify import exitcodes, schemas
+from pubify.cache import StageCache
+from pubify.convert import convert, convert_batch
+from pubify.engines import hybrid
+from pubify.engines.native import extract
+from pubify.preflight import sha256_file
+from pubify.publish.epub import _nested_ol
+from pubify.publish.xhtml import render
+from pubify.qa.checks import epubcheck_available
+from pubify.qa.fidelity import evaluate as fidelity
+from pubify.reader import RecordError, record
+from pubify.structure import build_sections, chapters
+from pubify.convert import epub_path
 
 needs_epubcheck = pytest.mark.skipif(not epubcheck_available(), reason="EPUBCheck not installed")
 
@@ -308,7 +308,7 @@ def test_extra_captions_are_kept_as_paragraphs(synthetic_dir):
 
 @needs_epubcheck
 def test_roundtrip_flags_lost_text(synthetic_dir, tmp_path):
-    from techbook.qa.checks import roundtrip
+    from pubify.qa.checks import roundtrip
 
     out = tmp_path / "rt"
     convert(synthetic_dir / "text_mixed.pdf", out, tables="native", epubcheck=False)
@@ -321,7 +321,7 @@ def test_roundtrip_flags_lost_text(synthetic_dir, tmp_path):
 
 
 def test_unusable_pdf_info_is_not_used_as_title_or_author(tmp_path):
-    from techbook.convert import book_metadata, usable_metadata
+    from pubify.convert import book_metadata, usable_metadata
     assert not usable_metadata("<C7D9BDC9B8B820B9E8>")  # undecoded hex string
     assert not usable_metadata("\u00bf\u00ec\u00c5\u00a9\u00b6\u00f3\u00c0\u00cc\u00b3\u00aa - draft.PDF")  # EUC-KR read as Latin-1
     assert not usable_metadata("layout-final.hwp")
@@ -497,7 +497,7 @@ def test_a_toc_that_sets_an_underscore_before_its_page_numbers(tmp_path):
 def test_toc_columns_versus_deep_indent():
     """Two columns are read one at a time; sections indented deep under long chapter
     titles stay in book order (KO-GO, KO-PHP)."""
-    from techbook.frontmatter import Row, _column_order
+    from pubify.frontmatter import Row, _column_order
 
     def row(x0, x1, base, text):
         r = Row(base=base, size=10.0, text=text)
@@ -518,7 +518,7 @@ def _blk(bid, kind, page, bbox, **content):
 
 
 def test_overlapping_figures_merge_and_absorb_labels():
-    from techbook.cleanup import merge_figures
+    from pubify.cleanup import merge_figures
     ir = {"blocks": [
         _blk("p0-b1", "figure", 0, [100, 190, 380, 280], asset_id="a", origin="vector", alt="left"),
         _blk("p0-b2", "figure", 0, [350, 200, 500, 360], asset_id="b", origin="vector", alt="right"),
@@ -538,7 +538,7 @@ def test_text_read_off_a_photo_is_not_absorbed_back_as_labels():
     """Short lines set over a photo that native read as text (an ingredient list over the
     dish) stay text; the same lines inside an ordinary figure would be its labels
     (TR-M1B-PHOTOTEXT)."""
-    from techbook.cleanup import merge_figures
+    from pubify.cleanup import merge_figures
 
     def page(without_text):
         extra = {"without_text": True} if without_text else {}
@@ -559,7 +559,7 @@ def test_page_break_joins_skip_bylines_and_section_openers():
     """A paragraph cut by a page break still joins the next page's first paragraph, but a
     short standalone line (a byline) does not, nor does any paragraph before a section
     opener ("CHAPTER", "A.1 ...") (TR-M1B-FRONT REQ-02)."""
-    from techbook.cleanup import join_across_pages
+    from pubify.cleanup import join_across_pages
 
     body = "본문 문단은 쪽의 본문 폭을 꽉 채우는 긴 문장으로 이어지며 쪽 끝에서 끊겨 다음 쪽으로 넘어가는"
 
@@ -583,7 +583,7 @@ def test_page_break_joins_skip_bylines_and_section_openers():
 def test_touching_photos_stay_apart_and_keep_their_captions():
     """A dish photo and the step photos laid against its foot are separate pictures,
     and the short step caption under a photo is text, not a label (F-32)."""
-    from techbook.cleanup import merge_figures
+    from pubify.cleanup import merge_figures
     ir = {"blocks": [
         _blk("p0-b1", "figure", 0, [23, 37, 297, 362], asset_id="a", origin="raster", alt="dish"),
         _blk("p0-b2", "figure", 0, [40, 362, 117, 470], asset_id="b", origin="raster", alt=""),
@@ -594,7 +594,7 @@ def test_touching_photos_stay_apart_and_keep_their_captions():
 
 
 def test_running_footer_repeated_on_pages_becomes_artifact():
-    from techbook.cleanup import running_furniture
+    from pubify.cleanup import running_furniture
     pages = [{"page_index": i, "canonical_width": 600, "canonical_height": 800} for i in range(4)]
     blocks = [_blk(f"p{i}-b1", "footnote", i, [90, 760, 240, 770], text=f"{i + 10} Book Title") for i in range(4)]
     blocks.append(_blk("p0-b2", "footnote", 0, [90, 700, 500, 720], text="1 a real footnote on one page"))
@@ -630,7 +630,7 @@ def test_highlighted_code_lines_stay_in_their_block(tmp_path):
 
 
 def test_code_panels_inside_a_diagram_belong_to_the_figure():
-    from techbook.cleanup import merge_figures
+    from pubify.cleanup import merge_figures
     ir = {"blocks": [
         _blk("p0-b1", "paragraph", 0, [160, 357, 480, 373], text="a.php 실행 결과로 얻어진"),
         _blk("p0-b2", "figure", 0, [114, 379, 509, 610], asset_id="a", origin="vector", alt="PHP 엔진"),
@@ -647,7 +647,7 @@ def test_code_panels_inside_a_diagram_belong_to_the_figure():
 
 
 def test_label_running_past_the_figure_widens_the_crop():
-    from techbook.cleanup import merge_figures
+    from pubify.cleanup import merge_figures
     ir = {"blocks": [
         _blk("p0-b1", "figure", 0, [134, 232, 357, 384], asset_id="a", origin="vector", alt="htdocs"),
         _blk("p0-b2", "paragraph", 0, [304, 286, 418, 293], text="d.php => http://localhost/exam/d.php"),
@@ -661,7 +661,7 @@ def test_label_running_past_the_figure_widens_the_crop():
 
 
 def test_paragraph_cut_by_a_page_break_is_joined():
-    from techbook.cleanup import join_across_pages
+    from pubify.cleanup import join_across_pages
     ir = {"blocks": [
         _blk("p0-b1", "paragraph", 0, [99, 500, 524, 640], text="저장 위치와 이름은 /b.txt로 정한다. 즉, 브라우"),
         _blk("p0-b2", "page_artifact", 0, [99, 660, 300, 670], text="36 Book"),
@@ -679,7 +679,7 @@ def test_paragraph_cut_by_a_page_break_is_joined():
 
 
 def test_footnotes_continue_across_pages():
-    from techbook.cleanup import join_footnotes_across_pages
+    from pubify.cleanup import join_footnotes_across_pages
     ir = {"blocks": [
         _blk("p0-b1", "footnote", 0, [85, 500, 400, 520], text="48) First note ends here."),
         _blk("p0-b2", "footnote", 0, [85, 530, 400, 560], text="49) Second note runs on to"),
@@ -694,7 +694,7 @@ def test_footnotes_continue_across_pages():
 
 
 def test_paragraph_running_over_three_pages_is_joined_twice():
-    from techbook.cleanup import join_across_pages
+    from pubify.cleanup import join_across_pages
     ir = {"blocks": [
         _blk("p0-b1", "paragraph", 0, [99, 500, 524, 640], text="one "),
         _blk("p0-b2", "footnote", 0, [99, 600, 524, 620], text="1) note"),
@@ -711,7 +711,7 @@ def test_author_from_copyright_page_when_pdf_info_has_none(tmp_path):
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfgen import canvas
 
-    from techbook.convert import authors_from_text, book_metadata
+    from pubify.convert import authors_from_text, book_metadata
 
     pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
     pdf = tmp_path / "책.pdf"
@@ -757,7 +757,7 @@ def test_sidecar_metadata_names_the_author(synthetic_dir, tmp_path):
 
 
 def test_sidecar_char_map_replaces_private_use_characters():
-    from techbook.cleanup import apply_char_map
+    from pubify.cleanup import apply_char_map
     ir = {"blocks": [_blk("p0-b1", "paragraph", 0, [0, 0, 10, 10], text="\U000f0854역사\U000f0855에 따르면")]}
     assert apply_char_map(ir, {"\U000f0854": "『", "\U000f0855": "』"}) == 2
     assert ir["blocks"][0]["content"]["text"] == "『역사』에 따르면"
@@ -766,7 +766,7 @@ def test_sidecar_char_map_replaces_private_use_characters():
 def test_quickcheck_snapshot_and_diff(synthetic_dir, tmp_path, capsys):
     """The quick check stores the finished IR's blocks without writing an EPUB, and its
     diff names the books and pages that changed (REQ-04)."""
-    from techbook.tools import quickcheck
+    from pubify.tools import quickcheck
 
     pdfs = [str(synthetic_dir / "text_mixed.pdf"), str(synthetic_dir / "mixed.pdf")]
     a, b = tmp_path / "a.json", tmp_path / "b.json"
@@ -798,8 +798,8 @@ def test_quickcheck_snapshot_and_diff(synthetic_dir, tmp_path, capsys):
 def test_toc_entries_run_in_on_one_line_are_split():
     """KO-AGENTOPS 7쪽: "3.1.1 LangChain 45 / 3.1.2 LlamaIndex 46" holds two entries,
     each with its own page number and stretch of the line."""
-    from techbook.engines.native import Char, Line
-    from techbook.frontmatter import Row, _run_in_pieces, _split_columns
+    from pubify.engines.native import Char, Line
+    from pubify.frontmatter import Row, _run_in_pieces, _split_columns
 
     text = "3.1.1 LangChain 45 / 3.1.2 LlamaIndex 46"
     chars, x = [], 100.0
@@ -821,7 +821,7 @@ def test_a_toc_with_described_entries_and_page_numbers_far_right():
     """KO-SCP 차례: each entry ("SCP-049 … 138") has a smaller line of tags under it; the
     tags read on in the entry, and the far page number is the entry's, not an entry
     of its own."""
-    from techbook.frontmatter import Row, _is_toc, _merge_wrapped, _split_columns
+    from pubify.frontmatter import Row, _is_toc, _merge_wrapped, _split_columns
 
     rows = []
     for k, (name, page) in enumerate([("케찰코아틀", "018"), ("형천", "022"), ("두억시니", "026"), ("키키모라", "032")]):
@@ -842,7 +842,7 @@ def test_a_toc_with_described_entries_and_page_numbers_far_right():
 
 def test_running_foot_without_a_digit_read_as_a_footnote_becomes_artifact():
     # ADR-081: a chapter title under the text is small print, so the engine reads it as a footnote
-    from techbook.cleanup import running_furniture
+    from pubify.cleanup import running_furniture
     pages = [{"page_index": i, "canonical_width": 600, "canonical_height": 800} for i in range(3)]
     blocks = [_blk(f"p{i}-b1", "footnote", i, [300, 760, 480, 770], text="Chapter title in the foot") for i in range(3)]
     blocks.append(_blk("p0-b2", "footnote", 0, [90, 740, 500, 752], text="1 a real footnote on one page"))
@@ -854,7 +854,7 @@ def test_running_foot_without_a_digit_read_as_a_footnote_becomes_artifact():
 
 def test_small_print_on_pages_without_a_note_is_not_joined():
     # ADR-081: labels under a figure are no footnote cut by the page end
-    from techbook.cleanup import join_footnotes_across_pages
+    from pubify.cleanup import join_footnotes_across_pages
     ir = {"blocks": [
         _blk("p0-b1", "footnote", 0, [85, 500, 400, 520], text="a label under a figure"),
         _blk("p1-b1", "footnote", 1, [85, 500, 400, 520], text="another label on the next page"),

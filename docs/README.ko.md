@@ -1,4 +1,4 @@
-# TechBook Reflow
+# Pubify
 
 기술서적 PDF를 iPhone에서 읽기 좋은 reflowable EPUB3로 바꾸면서 코드·표·그림의 정보 손실을 검출하는 로컬 도구. 설계 문서는 [docs/](README.md)에 있다. 영어 안내는 [README](../README.md).
 
@@ -17,7 +17,7 @@ uv sync
 가장 쉬운 방법은 브라우저 화면이다.
 
 ```powershell
-uv run techbook app
+uv run pubify app
 ```
 
 - 이 PC(127.0.0.1)에서만 열리는 화면이 뜬다. PDF를 끌어다 놓으면 차례로 변환하고, 책마다 EPUB 받기, 원본과 대조해 볼 쪽, "원본과 나란히 보기"(검토 화면), 다시 변환이 있다.
@@ -26,21 +26,21 @@ uv run techbook app
 명령줄에서는 PDF 하나만 주면 된다.
 
 ```powershell
-uv run techbook convert book.pdf
+uv run pubify convert book.pdf
 ```
 
-- 지금 폴더에 `book.epub`이 생기고, 검사 보고서와 검토 페이지는 `book.techbook/`에 들어간다. 같은 이름의 EPUB이 이미 있는데 techbook이 만든 것이 아니면 덮어쓰지 않고 멈춘다(`--out`으로 폴더를 정하면 된다).
+- 지금 폴더에 `book.epub`이 생기고, 검사 보고서와 검토 페이지는 `book.techbook/`에 들어간다. 같은 이름의 EPUB이 이미 있는데 pubify가 만든 것이 아니면 덮어쓰지 않고 멈춘다(`--out`으로 폴더를 정하면 된다).
 - 끝나면 EPUB 경로, EPUBCheck 결과, 원본과 대조해 볼 쪽이 나온다. 쪽번호는 PDF 뷰어처럼 1부터 센다.
 - 종료 코드: 0 변환됨(실패한 검사 없음), 3 입력 실패, 4 검사 실패. 예전처럼 "검토·실기기 확인 전"을 2로 받으려면 `--strict`를 준다.
-- `uv run techbook doctor`는 EPUBCheck·Docling·Pandoc을 찾았는지, 없으면 무엇이 빠지고 어떻게 설치하는지 보여 준다.
+- `uv run pubify doctor`는 EPUBCheck·Docling·Pandoc을 찾았는지, 없으면 무엇이 빠지고 어떻게 설치하는지 보여 준다.
 
-모델 검수는 서재(`techbook app`)의 "AI 검수" 단추나 `uv run techbook model-review run <책 출력 폴더> <PDF>`로 한다(ADR-084, ADR-089). 검수 모델이 원본 쪽과 휴대폰 화면을 비교해 제목·문단·그림·읽는 순서 같은 구조를 교정하고, 글자는 바꾸지 않는다. 교정한 쪽은 한 번 더 확인해 틀린 교정을 되돌린다. 서재에서는 진행 중인 검수를 취소할 수 있다(ADR-092). 교정을 넣기 전에 취소하면 책은 검수 전 그대로다.
+모델 검수는 서재(`pubify app`)의 "AI 검수" 단추나 `uv run pubify model-review run <책 출력 폴더> <PDF>`로 한다(ADR-084, ADR-089). 검수 모델이 원본 쪽과 휴대폰 화면을 비교해 제목·문단·그림·읽는 순서 같은 구조를 교정하고, 글자는 바꾸지 않는다. 교정한 쪽은 한 번 더 확인해 틀린 교정을 되돌린다. 서재에서는 진행 중인 검수를 취소할 수 있다(ADR-092). 교정을 넣기 전에 취소하면 책은 검수 전 그대로다.
 
 - 이 PC에 Claude Code가 설치되어 있고 로그인되어 있어야 한다. 휴대폰 화면 캡처에는 Playwright와 Chromium이 든 Python이 필요하다(`TECHBOOK_PLAYWRIGHT_PY`).
-- 쪽은 자동으로 고르거나(`--auto 12`) 직접 적는다(`--pages 33,365-369`, 한 번에 60쪽까지). 단계별로 하려면 `techbook model-review bundle`과 `apply`를 쓴다.
+- 쪽은 자동으로 고르거나(`--auto 12`) 직접 적는다(`--pages 33,365-369`, 한 번에 60쪽까지). 단계별로 하려면 `pubify model-review bundle`과 `apply`를 쓴다.
 
-- 실기기로 옮기기 전에 `uv run techbook reader-check <책 출력 폴더>`로 폰 폭 화면에서 넘치는 표·낱말, 가로로 스크롤되는 상자, 깨진 그림·링크를 찾을 수 있다(Playwright가 있는 파이썬 필요, 결과는 `reader-check.json`). `--engine webkit`을 붙이면 Apple Books와 같은 계열인 WebKit으로 보고 결과를 `reader-check.webkit.json`에 따로 적는다(Playwright가 있는 파이썬으로 `python -m playwright install webkit`을 한 번 실행해 브라우저를 받아 둔다). PC 브라우저로 보는 것이라 실기기 확인을 대신하지 않는다.
-- 실기기 확인은 [docs/DEVICE_TEST.md](DEVICE_TEST.md)를 따라 하고 `uv run techbook record-reader <책 출력 폴더> --result reader-test.json`으로 기록한다.
+- 실기기로 옮기기 전에 `uv run pubify reader-check <책 출력 폴더>`로 폰 폭 화면에서 넘치는 표·낱말, 가로로 스크롤되는 상자, 깨진 그림·링크를 찾을 수 있다(Playwright가 있는 파이썬 필요, 결과는 `reader-check.json`). `--engine webkit`을 붙이면 Apple Books와 같은 계열인 WebKit으로 보고 결과를 `reader-check.webkit.json`에 따로 적는다(Playwright가 있는 파이썬으로 `python -m playwright install webkit`을 한 번 실행해 브라우저를 받아 둔다). PC 브라우저로 보는 것이라 실기기 확인을 대신하지 않는다.
+- 실기기 확인은 [docs/DEVICE_TEST.md](DEVICE_TEST.md)를 따라 하고 `uv run pubify record-reader <책 출력 폴더> --result reader-test.json`으로 기록한다.
 
 ## 테스트
 
@@ -55,7 +55,7 @@ uv run python tests/e2e/inspect_corpus.py --corpus books --fixtures tests/fixtur
 
 | 경로 | 내용 |
 |---|---|
-| `src/techbook/` | CLI, preflight, 좌표 변환, 스키마 검증, native 엔진, Docling 어댑터, 격리 실행 |
+| `src/pubify/` | CLI, preflight, 좌표 변환, 스키마 검증, native 엔진, Docling 어댑터, 격리 실행 |
 | `bench/` | 구간 선정, golden 도구, 엔진 실행·평가 도구 |
 | `schemas/` | 데이터 계약(JSON Schema 2020-12): 공통·preflight·Book IR·실행 상태·벤치마크 선정 |
 | `tests/fixtures/synthetic/` | 직접 만든 공개 가능한 PDF fixture와 기대값 |

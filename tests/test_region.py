@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from techbook import schemas
-from techbook.convert import OverrideError, convert
-from techbook.engines import hybrid
+from pubify import schemas
+from pubify.convert import OverrideError, convert
+from pubify.engines import hybrid
 
 
 def make_pdf(path: Path) -> None:
@@ -73,7 +73,7 @@ def pdf(tmp_path_factory):
 
 
 def _overrides(pdf, *entries):
-    from techbook.preflight import sha256_file
+    from pubify.preflight import sha256_file
 
     doc = {"schema": "techbook.overrides", "schema_version": "0.2", "source_sha256": sha256_file(pdf),
            "overrides": [{"id": f"ov-{k:04d}", "reason": "test", "author": "t", **e} for k, e in enumerate(entries, 1)]}
@@ -151,7 +151,7 @@ def test_region_that_takes_a_corrected_block_is_refused(pdf, tmp_path):
 
 
 def test_bad_regions_are_refused(pdf, tmp_path):
-    from techbook.preflight import sha256_file
+    from pubify.preflight import sha256_file
 
     base = {"schema": "techbook.overrides", "schema_version": "0.2", "source_sha256": sha256_file(pdf)}
     missing = {**base, "overrides": [{"id": "ov-1", "action": "set_region", "page_index": 0, "region_kind": "figure", "reason": "r", "author": "a"}]}

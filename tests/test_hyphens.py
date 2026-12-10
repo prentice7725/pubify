@@ -1,9 +1,9 @@
 """A hyphen at a line or page break: one word split, or a hyphenated word (ADR-034)."""
 from __future__ import annotations
 
-from techbook import cleanup
-from techbook.engines import native
-from techbook.engines.native import Char, Line
+from pubify import cleanup
+from pubify.engines import native
+from pubify.engines.native import Char, Line
 
 
 def _line(text, base, raw=None):

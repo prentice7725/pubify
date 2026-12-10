@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from techbook import exitcodes, schemas, tiers
-from techbook.convert import convert, convert_batch
+from pubify import exitcodes, schemas, tiers
+from pubify.convert import convert, convert_batch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -102,7 +102,7 @@ def _picture_book(synthetic_dir, path, copies=10):
 def test_kept_by_suggestion_and_the_cli(synthetic_dir, tmp_path):
     """A picture book in a folder without a tiers file is suggested 3 and kept; the CLI
     says so and exits 0; --force converts it. Its first four pages alone are not kept."""
-    from techbook.cli import main
+    from pubify.cli import main
 
     folder = tmp_path / "in"
     folder.mkdir()

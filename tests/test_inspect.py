@@ -1,4 +1,4 @@
-"""`techbook inspect` preflight tests (FR-001, FR-018, review v0.2 R-04/R-06/R-07/R-14)."""
+"""`pubify inspect` preflight tests (FR-001, FR-018, review v0.2 R-04/R-06/R-07/R-14)."""
 from __future__ import annotations
 
 import hashlib
@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from techbook import schemas
-from techbook.preflight import inspect_pdf
+from pubify import schemas
+from pubify.preflight import inspect_pdf
 from tests.fixtures.synthetic.make_fixtures import expected
 
 EXPECTED = expected()
@@ -97,7 +97,7 @@ def test_missing_file_raises(tmp_path):
 
 
 def _run_cli(*args):
-    return subprocess.run([sys.executable, "-m", "techbook", *map(str, args)], capture_output=True, text=True, encoding="utf-8")
+    return subprocess.run([sys.executable, "-m", "pubify", *map(str, args)], capture_output=True, text=True, encoding="utf-8")
 
 
 def test_cli_writes_output_atomically_and_returns_exit_code(synthetic_dir, tmp_path):

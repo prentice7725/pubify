@@ -1,10 +1,10 @@
 """Exponents and indices in running text (ADR-085)."""
 from __future__ import annotations
 
-from techbook import schemas, scripts
-from techbook.engines import native
-from techbook.engines.native import Char, Line
-from techbook.publish import xhtml
+from pubify import schemas, scripts
+from pubify.engines import native
+from pubify.engines.native import Char, Line
+from pubify.publish import xhtml
 
 
 def _line(parts, x=50.0, base=100.0):

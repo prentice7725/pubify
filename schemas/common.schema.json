@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://techbook-reflow.local/schemas/common.schema.json",
-  "title": "TechBook Reflow common definitions",
+  "title": "Pubify common definitions",
   "description": "Shared definitions. Coordinate convention follows review v0.2 R-06: zero-based page_index; canonical space is the displayed CropBox (after /Rotate) with top-left origin, x right, y down, unit = PDF point (1/72 in).",
   "$defs": {
     "sha256": {

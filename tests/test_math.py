@@ -1,8 +1,8 @@
 """Formulas set on their own in math fonts are cut out as pictures (ADR-040)."""
 from __future__ import annotations
 
-from techbook.engines import native
-from techbook.engines.native import Char, Line
+from pubify.engines import native
+from pubify.engines.native import Char, Line
 
 PAGE = 450.0 * 650.0
 

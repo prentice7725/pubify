@@ -7,8 +7,8 @@ import zipfile
 
 import pytest
 
-from techbook.convert import convert, convert_batch
-from techbook.publish import profile as P
+from pubify.convert import convert, convert_batch
+from pubify.publish import profile as P
 
 
 def _epub(out):
@@ -71,7 +71,7 @@ def test_bad_profiles_are_refused(tmp_path):
 
 
 def test_cli_profile_flags_and_restyle(synthetic_dir, tmp_path):
-    from techbook.cli import main
+    from pubify.cli import main
 
     pdf = synthetic_dir / "mixed.pdf"
     out = tmp_path / "book"
@@ -92,7 +92,7 @@ def test_cli_profile_flags_and_restyle(synthetic_dir, tmp_path):
 def test_restyle_keeps_the_title_the_book_was_converted_with(synthetic_dir, tmp_path):
     """Another look is not another title (ADR-074): restyle without --title used to
     fall back to the PDF's own title."""
-    from techbook.convert import restyle
+    from pubify.convert import restyle
 
     pdf, out = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
     convert(pdf, out, tables="native", epubcheck=False, title="내 제목", profile="compact")

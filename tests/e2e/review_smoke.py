@@ -1,4 +1,4 @@
-"""End-to-end smoke for `techbook review` (contract TR-M2-REVIEW AC-03).
+"""End-to-end smoke for `pubify review` (contract TR-M2-REVIEW AC-03).
 
 Builds a three-page PDF, converts it, starts the review server on a free port, applies
 five corrections through its HTTP API the way the page does (a kind change, a text
@@ -21,9 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from techbook.convert import convert  # noqa: E402
-from techbook.engines import hybrid  # noqa: E402
-from techbook.review.server import ReviewApp, make_server  # noqa: E402
+from pubify.convert import convert  # noqa: E402
+from pubify.engines import hybrid  # noqa: E402
+from pubify.review.server import ReviewApp, make_server  # noqa: E402
 
 
 
@@ -62,7 +62,7 @@ def make_pdf(path: Path) -> None:
 
 
 def main() -> int:
-    tmp = Path(tempfile.mkdtemp(prefix="techbook-review-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pubify-review-e2e-"))
     pdf = tmp / "three_pages.pdf"
     make_pdf(pdf)
     before = hashlib.sha256(pdf.read_bytes()).hexdigest()

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://techbook-reflow.local/schemas/batch-status.schema.json",
   "title": "Batch status",
-  "description": "batch-status.json of `techbook convert-batch` (FR-021), rewritten whenever a book starts or ends. A cancelled batch (Ctrl+C) keeps it with state 'cancelled'; --resume converts the cancelled books again.",
+  "description": "batch-status.json of `pubify convert-batch` (FR-021), rewritten whenever a book starts or ends. A cancelled batch (Ctrl+C) keeps it with state 'cancelled'; --resume converts the cancelled books again.",
   "type": "object",
   "required": ["schema", "schema_version", "state", "started_at", "updated_at", "counts", "books"],
   "additionalProperties": false,

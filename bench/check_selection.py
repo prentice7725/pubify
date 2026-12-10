@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-from techbook import schemas
-from techbook.preflight import sha256_file
+from pubify import schemas
+from pubify.preflight import sha256_file
 
 # Page budgets per corpus. Corpora without a budget only need both splits to be non-empty.
 BUDGETS = {"target6-m0b-2026-11-25": {"technical": {"dev": 4, "holdout": 2}, "general_prose": {"dev": 2, "holdout": 1}}}

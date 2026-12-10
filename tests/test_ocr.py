@@ -8,9 +8,9 @@ import json
 import pytest
 from PIL import Image, ImageDraw
 
-from techbook import schemas
-from techbook.convert import convert
-from techbook.engines import native, ocr
+from pubify import schemas
+from pubify.convert import convert
+from pubify.engines import native, ocr
 
 
 def _items(text, width=10.0, gaps=None, x=50.0):

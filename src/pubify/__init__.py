@@ -1,0 +1,7 @@
+"""Pubify: local-first technical-book PDF -> reflowable EPUB3 with fidelity QA."""
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("pubify")
+except PackageNotFoundError:  # run from a source tree without installing
+    __version__ = "0.0.0+unknown"

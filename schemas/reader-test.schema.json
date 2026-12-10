@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://techbook-reflow.local/schemas/reader-test.schema.json",
   "title": "Device reading test result (reader axis)",
-  "description": "Filled in by a person after reading an EPUB on a real device (docs/DEVICE_TEST.md). Recorded with `techbook record-reader`.",
+  "description": "Filled in by a person after reading an EPUB on a real device (docs/DEVICE_TEST.md). Recorded with `pubify record-reader`.",
   "type": "object",
   "required": ["schema", "schema_version", "epub_sha256", "device", "os", "app", "settings", "checks", "status", "tester", "tested_at"],
   "additionalProperties": false,

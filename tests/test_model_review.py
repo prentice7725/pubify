@@ -10,9 +10,9 @@ from PIL import Image
 
 from bench.model_review import compare, plan_seeds, translate
 from bench.side_by_side import stack_parts
-from techbook.convert import apply_overrides
-from techbook.geometry import crop_box
-from techbook.review.model import fixed_code as model_fixed
+from pubify.convert import apply_overrides
+from pubify.geometry import crop_box
+from pubify.review.model import fixed_code as model_fixed
 
 LONG = " is a sentence long enough to count as a real paragraph in the book, and too long to hide."
 
@@ -135,7 +135,7 @@ def _pdf_with_inherited_box(path):
 
 
 def test_a_page_box_inherited_from_the_page_tree_is_used(tmp_path):
-    from techbook.engines.native import extract
+    from pubify.engines.native import extract
 
     pdf = tmp_path / "inherited.pdf"
     _pdf_with_inherited_box(pdf)
@@ -172,15 +172,15 @@ def test_split_needs_text_after_the_start(cut):
     ("① first", True), ("Speed", False), ("1.5 times faster than before", False), ("A sentence", False),
 ])
 def test_a_list_item_with_its_printed_number_gets_no_bullet(text, numbered):
-    from techbook.publish.profile import DEFAULT, css
-    from techbook.publish.xhtml import _NUMBERED_ITEM
+    from pubify.publish.profile import DEFAULT, css
+    from pubify.publish.xhtml import _NUMBERED_ITEM
 
     assert bool(_NUMBERED_ITEM.match(text)) is numbered
     assert "li.numbered { list-style: none; }" in css(DEFAULT)
 
 
 def _line(text, x, y, size=10.0, font="Serif"):
-    from techbook.engines.native import Char, Line
+    from pubify.engines.native import Char, Line
 
     chars = [Char(ch, (x + 5 * i, 0, x + 5 * i + 5, size), x + 5 * i, 0, size, font, False) for i, ch in enumerate(text)]
     return ([x, y, x + 5 * len(text), y + size], Line(chars, text))
@@ -235,7 +235,7 @@ def test_a_modest_paragraph_gap_is_seen_past_a_line_split_by_a_superscript():
 
 def test_a_figure_region_named_by_its_labels_grows_over_the_drawing(tmp_path, monkeypatch):
     from bench.model_review import grow_regions
-    from techbook.qa import preservation
+    from pubify.qa import preservation
 
     pdf = tmp_path / "page.pdf"
     _pdf_with_inherited_box(pdf)
@@ -272,7 +272,7 @@ def test_page_picks_prefer_flagged_body_pages_and_keep_one_front_page():
 
 def test_a_region_does_not_grow_over_a_frame_around_body_text(tmp_path, monkeypatch):
     from bench.model_review import grow_regions
-    from techbook.qa import preservation
+    from pubify.qa import preservation
 
     pdf = tmp_path / "page.pdf"
     _pdf_with_inherited_box(pdf)
@@ -287,7 +287,7 @@ def test_a_region_does_not_grow_over_a_frame_around_body_text(tmp_path, monkeypa
 
 
 def test_a_region_takes_over_the_captions_of_the_blocks_it_replaces():
-    from techbook.regions import _retarget_captions
+    from pubify.regions import _retarget_captions
 
     def at(b, y):
         b["source_spans"] = [{"page_index": 0, "bbox": [50.0, y, 400.0, y + 20], "order": 0}]
@@ -307,8 +307,8 @@ def test_a_region_takes_over_the_captions_of_the_blocks_it_replaces():
 def test_a_correction_the_engine_refuses_is_set_aside_and_the_rest_apply(tmp_path, monkeypatch):
     import json
 
-    import techbook.review.model as mr
-    from techbook.convert import OverrideError
+    import pubify.review.model as mr
+    from pubify.convert import OverrideError
 
     book = tmp_path / "book"
     book.mkdir()
@@ -354,7 +354,7 @@ def test_corrections_on_top_of_a_base_get_ids_of_their_own(tmp_path, monkeypatch
     one file were undone together in the review page."""
     import json
 
-    import techbook.review.model as mr
+    import pubify.review.model as mr
 
     book = tmp_path / "book"
     book.mkdir()
@@ -385,8 +385,8 @@ def test_a_correction_the_build_held_is_reported_as_rejected(tmp_path, monkeypat
     counted as applied."""
     import json
 
-    import techbook.review.model as mr
-    from techbook.convert import block_target
+    import pubify.review.model as mr
+    from pubify.convert import block_target
 
     book = tmp_path / "book"
     book.mkdir()
@@ -415,8 +415,8 @@ def test_apply_rebuilds_the_draft_with_its_title_profile_and_pages(synthetic_dir
     import re
     import zipfile
 
-    import techbook.review.model as mr
-    from techbook.convert import convert, epub_path
+    import pubify.review.model as mr
+    from pubify.convert import convert, epub_path
 
     monkeypatch.setattr(mr, "convert", lambda *a, **k: convert(*a, **{**k, "epubcheck": False}))
     pdf, draft, out = synthetic_dir / "text_mixed.pdf", tmp_path / "draft", tmp_path / "v1"
@@ -455,14 +455,14 @@ def test_reorder_puts_the_named_blocks_into_their_places_in_the_order_given():
 
 
 def test_model_review_command_checks_its_inputs_and_names_a_missing_playwright(tmp_path, monkeypatch, capsys):
-    """techbook model-review (the plugin's steps, ADR-065): a folder that is not a
+    """pubify model-review (the plugin's steps, ADR-065): a folder that is not a
     conversion, a PDF that is not its source and a missing Playwright Python each stop
     with exit 3 and say why."""
     import json
 
-    from techbook import externals
-    from techbook.cli import main
-    from techbook.preflight import sha256_file
+    from pubify import externals
+    from pubify.cli import main
+    from pubify.preflight import sha256_file
 
     pdf = tmp_path / "book.pdf"
     _pdf_with_inherited_box(pdf)
@@ -513,8 +513,8 @@ def test_screenshots_that_fail_stop_the_review_with_the_reason(tmp_path, monkeyp
     import subprocess
     import sys
 
-    from techbook import externals
-    from techbook.review import model
+    from pubify import externals
+    from pubify.review import model
 
     monkeypatch.setattr(externals, "playwright_python", lambda: Path(sys.executable))
     bad = tmp_path / "shots.py"
@@ -527,7 +527,7 @@ def test_screenshots_that_fail_stop_the_review_with_the_reason(tmp_path, monkeyp
 
 def test_the_instructions_of_both_model_runs_are_in_the_package():
     # ADR-089: the reviewer and the second look read their instructions from the package
-    from techbook.review import model
+    from pubify.review import model
 
     folder = Path(model.__file__).parent
     assert "corrections" in (folder / "reviewer.md").read_text(encoding="utf-8")
@@ -538,8 +538,8 @@ def test_the_instructions_of_both_model_runs_are_in_the_package():
 def test_the_review_command_reviews_the_book_in_place_and_puts_it_back_when_it_stops(synthetic_dir, tmp_path, monkeypatch, capsys):
     import json
 
-    from techbook import cli, exitcodes
-    from techbook.review import model
+    from pubify import cli, exitcodes
+    from pubify.review import model
 
     pdf, book = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
     assert cli.main(["convert", str(pdf), "--out", str(book), "--no-epubcheck", "--tables", "native"]) == exitcodes.OK
@@ -574,7 +574,7 @@ def test_a_reviewer_that_runs_is_ended_with_what_it_started_when_the_review_is_c
     import threading
     import time
 
-    from techbook.review import model
+    from pubify.review import model
 
     work = tmp_path / "work"
     (work / "bundle").mkdir(parents=True)
@@ -604,7 +604,7 @@ def test_a_reviewer_that_runs_is_ended_with_what_it_started_when_the_review_is_c
 
 
 def test_the_reviewer_runs_without_command_tools_inside_its_folder(tmp_path, monkeypatch):
-    from techbook.review import model
+    from pubify.review import model
 
     work = tmp_path / "review"
     (work / "bundle").mkdir(parents=True)

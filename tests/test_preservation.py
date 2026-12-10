@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from techbook import schemas
-from techbook.convert import convert
-from techbook.engines.native import extract
-from techbook.qa import preservation as P
+from pubify import schemas
+from pubify.convert import convert
+from pubify.engines.native import extract
+from pubify.qa import preservation as P
 
 
 def make_pdf(path: Path, ornament_pages: int = 0) -> None:
@@ -189,8 +189,8 @@ def test_structure_link_targets():
 
 
 def test_report_in_the_qa_report_cli_and_review_page(synthetic_dir, tmp_path, capsys):
-    from techbook.cli import main
-    from techbook.review.server import ReviewApp
+    from pubify.cli import main
+    from pubify.review.server import ReviewApp
 
     pdf = synthetic_dir / "text_mixed.pdf"
     out = tmp_path / "b"

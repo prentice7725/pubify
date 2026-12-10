@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-from techbook.engines.native import extract
+from pubify.engines.native import extract
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests" / "golden_private"

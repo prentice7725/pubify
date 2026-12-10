@@ -1,4 +1,4 @@
-"""End-to-end smoke for cancelling `techbook convert-batch` (contract TR-M2-BATCH AC-02).
+"""End-to-end smoke for cancelling `pubify convert-batch` (contract TR-M2-BATCH AC-02).
 
 Runs the real CLI on a folder of synthetic PDFs, serially and with --jobs 2, and
 interrupts it while a book is being converted (Ctrl+Break on Windows, which the CLI
@@ -25,7 +25,7 @@ import psutil
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from techbook import schemas  # noqa: E402
+from pubify import schemas  # noqa: E402
 from tests.fixtures.synthetic.make_fixtures import ensure_fixtures  # noqa: E402
 
 SYN = ROOT / "tests" / "fixtures" / "synthetic"
@@ -56,7 +56,7 @@ def make_book(path: Path, k: int) -> None:
 
 
 def book_dir(book: dict) -> Path:
-    from techbook.convert import _book_dir
+    from pubify.convert import _book_dir
 
     return _book_dir(Path("."), Path(book["path"]))
 
@@ -69,7 +69,7 @@ def interrupt(proc: subprocess.Popen) -> None:
 
 
 def run_case(name: str, folder: Path, out: Path, jobs: int, failures: list[str]) -> None:
-    args = [sys.executable, "-m", "techbook", "convert-batch", str(folder), "--out-dir", str(out), "--tables", "native", "--no-epubcheck",
+    args = [sys.executable, "-m", "pubify", "convert-batch", str(folder), "--out-dir", str(out), "--tables", "native", "--no-epubcheck",
             "--jobs", str(jobs), "--force"]  # picture-heavy synthetic books: convert them anyway (ADR-027)
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     proc = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", creationflags=flags)
@@ -135,7 +135,7 @@ def run_case(name: str, folder: Path, out: Path, jobs: int, failures: list[str])
 
 def main() -> int:
     ensure_fixtures(SYN)
-    tmp = Path(tempfile.mkdtemp(prefix="techbook-cancel-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pubify-cancel-e2e-"))
     folder = tmp / "in"
     folder.mkdir()
     for k in range(BOOKS):

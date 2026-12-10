@@ -22,15 +22,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from techbook.convert import convert  # noqa: E402
-from techbook.engines import hybrid  # noqa: E402
-from techbook.review.server import ReviewApp, make_server  # noqa: E402
+from pubify.convert import convert  # noqa: E402
+from pubify.engines import hybrid  # noqa: E402
+from pubify.review.server import ReviewApp, make_server  # noqa: E402
 from tests.e2e.review_smoke import call  # noqa: E402
 from tests.test_region import CODE, FIG, TABLE, make_pdf  # noqa: E402
 
 
 def main() -> int:
-    tmp = Path(tempfile.mkdtemp(prefix="techbook-region-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pubify-region-e2e-"))
     pdf, out, cache = tmp / "regions.pdf", tmp / "book", tmp / "cache"
     make_pdf(pdf)
     if convert(pdf, out, tables="native", cache_dir=cache) != 2:

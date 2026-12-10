@@ -1,4 +1,4 @@
-# TechBook Reflow — 요구사항 정의서 (PRD/SRS)
+# Pubify — 요구사항 정의서 (PRD/SRS)
 
 - 버전: **v0.2** (v0.1 초안 + `techbook-reflow-review-v0.2.md` 채택, 2026-11-25)
 - 작성 기준일: 2026-11-23 JST, v0.2 반영 2026-11-25 JST

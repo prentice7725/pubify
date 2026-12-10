@@ -565,6 +565,7 @@ v0.2 재검토(`techbook-reflow-review-v0.2.md`)를 기준 문서로 채택했�
 - 외부 도구 위치(`techbook.externals`): 코드에 박혀 있던 개발 PC의 절대 경로(`…/techbook-engines/...`)를 없앴다. 도구는 다음 순서로 찾는다. 환경 변수(`TECHBOOK_DOCLING`, `TECHBOOK_EPUBCHECK_JAR`·`TECHBOOK_EPUBCHECK`, `TECHBOOK_PANDOC`, `TECHBOOK_JAVA`, `TECHBOOK_PLAYWRIGHT_PY`), 사용자 설정 `~/.techbook/config.json`, 엔진 폴더(`TECHBOOK_ENGINES_DIR` 또는 설정의 `engines_dir`), PATH 순이다. EPUBCheck는 jar가 없으면 PATH의 `epubcheck` 실행 파일(Homebrew·apt)로 돈다. 도구가 없으면 해당 단계가 NOT_RUN이 되거나 대체 경로로 간다. 변환 자체는 Python 패키지만으로 된다.
 - 패키징 버그 두 가지(깨끗한 가상환경에 설치해 찾음): (1) JSON 스키마가 저장소 최상위 `schemas/`에만 있어 설치본에 빠졌다. 그래서 변환이 시작하자마자 `preflight.schema.json`을 못 찾아 실패했다. 휠에 `techbook/_schemas`로 넣고, 코드는 그곳을 먼저 찾는다. (2) 그림을 잘라 낼 때 pypdfium2의 `to_pil()`이 Pillow를 쓰는데, Pillow가 의존성에 없었다(개발용 reportlab이 끌어와 가려졌다). `pillow>=10`을 의존성에 넣었다. 휠 내용과 메타데이터를 확인하는 테스트(`tests/test_packaging.py`)를 더했다.
 - 검증: 외부 도구가 하나도 없는 깨끗한 가상환경에서 `pip install .` 뒤 `techbook convert`가 EPUB을 만든다(적합성은 EPUBCheck가 없어 NOT_RUN). 전체 테스트 332개가 통과한다.
+- 갱신(2026-12-10): 표시 이름·배포 이름·명령·패키지가 `pubify`로 바뀌었다. 설정·환경 변수·출력 폴더의 이름은 그대로다(ADR-101).
 
 ## ADR-058: 명령줄을 처음 쓰는 사람에게 맞춘다 — `--out` 생략, 1부터 세는 쪽, 종료 코드 0, `doctor`
 
@@ -1439,6 +1440,24 @@ v0.2 재검토(`techbook-reflow-review-v0.2.md`)를 기준 문서로 채택했�
   - CI는 없다. 설치본 테스트는 로컬 테스트로 돈다. 필요한 꾸러미를 받지 못하면 건너뛴다.
   - 리눅스와 맥에서는 돌려 보지 않았다.
 - 검증: 테스트 7개 추가(`test_busy.py` 3, `test_roundtrip_text.py` 1, `test_page_failure.py` 1, `test_packaging.py` 1, `test_export_public.py` 1). 전체 476개 통과.
+
+## ADR-101: 이름을 Pubify로 바꾼다 (표시 이름, 배포 이름, 명령, 패키지)
+
+- 상태: **채택, 구현됨** (사용자 결정 2026-12-10: 공개 저장소 이름을 `pubify`로 정했고, 명령과 패키지까지 맞춘다)
+- 배경: 공개 저장소가 `pubify`라는 이름으로 열렸는데 README와 배포 이름은 TechBook Reflow, 명령은 `techbook`이었다. 저장소를 찾아온 사람이 설치한 뒤 다른 이름의 명령을 쳐야 했다.
+- 결정:
+  1. **바꾸는 것.** 표시 이름은 Pubify, 배포 이름은 `pubify`, 명령은 `pubify`(`pubify convert book.pdf`), 패키지는 `src/pubify`(`import pubify`, `python -m pubify`)다.
+  2. **그대로 두는 것.** 이미 변환한 책과 지금 쓰는 설정이 계속 읽히도록, 사용자 쪽에 남는 이름은 바꾸지 않는다.
+     - 출력 폴더 `book.techbook/`, 서재 폴더 `~/TechBook`
+     - 설정 `~/.techbook/config.json`, 환경 변수 `TECHBOOK_*`, 엔진 폴더 `techbook-engines`
+     - 등급 파일 `techbook-tiers.json`
+     - 보고서의 `"schema": "techbook.…"` 값과 스키마의 `$id`
+     - 단계 캐시 키의 `techbook` 항목(바꾸면 캐시가 모두 무효가 된다)
+  3. **보고서의 도구 이름.** `inspect` 보고서의 `tool.name`은 이제 `pubify`로 쓴다. 스키마는 `pubify`와 `techbook`을 모두 받아 전에 만든 보고서도 통과한다.
+  4. **지난 기록.** 이 문서의 앞선 ADR, `docs/techbook-reflow-review-v0.2.md`, 날짜가 붙은 벤치 결과는 고치지 않는다(ADR-098). 거기 나오는 `techbook <명령>`은 지금의 `pubify <명령>`, `src/techbook/…`은 `src/pubify/…`이다.
+  5. 비공개 저장소의 이름과 작업 폴더 이름은 `techbook-reflow` 그대로다.
+- 확인: 전체 테스트 476개 통과. 설치본 테스트가 휠을 깨끗한 환경에 설치해 `pubify convert`로 책 한 권을 변환한다.
+- 남은 것: 사용자 쪽 이름(2번)을 `pubify`로 옮기려면 옛 이름도 읽는 호환 처리가 필요하다. 이번에는 하지 않았다.
 
 ## M1에서 새로 드러난 사실
 

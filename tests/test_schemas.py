@@ -6,7 +6,7 @@ import copy
 import pytest
 from jsonschema import Draft202012Validator
 
-from techbook import schemas
+from pubify import schemas
 from tests.conftest import load_example
 
 SCHEMA_NAMES = ["common", "preflight", "book-ir", "run-status", "benchmark-selection", "reader-check"]

@@ -5,10 +5,10 @@ import json
 import re
 import zipfile
 
-from techbook.convert import convert
-from techbook.publish import profile as P
-from techbook.publish.xhtml import code_lines_html
-from techbook.structure import chapters, documents, heading_levels
+from pubify.convert import convert
+from pubify.publish import profile as P
+from pubify.publish.xhtml import code_lines_html
+from pubify.structure import chapters, documents, heading_levels
 
 
 def _strip(html: str) -> str:
@@ -69,7 +69,7 @@ def test_heading_levels_follow_the_outline():
 
 
 def test_heading_levels_reach_the_epub(synthetic_dir, tmp_path, monkeypatch):
-    from techbook import convert as C
+    from pubify import convert as C
 
     real = C.heading_levels
     monkeypatch.setattr(C, "heading_levels", lambda ir: {b["id"]: 3 for b in ir["blocks"] if b["kind"] == "heading"} or real(ir))
@@ -104,7 +104,7 @@ def test_split_documents_at_upper_sections_and_by_size():
 def test_split_keeps_links_valid(synthetic_dir, tmp_path, monkeypatch):
     """With a tiny split size every section is its own document: navigation and the
     round trip still find every block, and EPUBCheck accepts the package."""
-    from techbook import structure
+    from pubify import structure
 
     monkeypatch.setattr(structure, "SPLIT_CHARS", 1)
     monkeypatch.setattr(structure.documents, "__defaults__", (1,))
@@ -121,7 +121,7 @@ def test_split_keeps_links_valid(synthetic_dir, tmp_path, monkeypatch):
 
 def test_a_long_listing_may_be_cut_between_pages_and_a_short_one_not():
     """ADR-096: kept whole, a listing taller than the screen leaves a page half empty and is cut all the same."""
-    from techbook.publish import profile, xhtml
+    from pubify.publish import profile, xhtml
 
     assert xhtml.code_rows("a = 1\nb = 2\n") == 2
     assert xhtml.code_rows("x" * 81) == 3                 # a line wrapped twice on a phone

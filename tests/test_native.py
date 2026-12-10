@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from techbook import schemas
-from techbook.engines.native import extract
+from pubify import schemas
+from pubify.engines.native import extract
 from tests.fixtures.synthetic.make_fixtures import YAML_LINES
 from tests.fixtures.synthetic_m0b.make_fixtures import CALLOUT_LINE, HERE as M0B, NUMBERED_SOURCE, PLAIN_SOURCE, ensure_fixtures
 
@@ -86,7 +86,7 @@ def test_every_char_is_assigned(synthetic_dir):
 
 
 def test_surrogate_pairs_are_combined(monkeypatch):
-    from techbook.engines import native
+    from pubify.engines import native
 
     units = [0xD83D, 0xDE00, 0x41, 0xDC00]  # U+1F600 as a pair, 'A', a lone low surrogate
     monkeypatch.setattr(native.pdfium_c, "FPDFText_GetUnicode", lambda raw, i: units[i])
@@ -96,7 +96,7 @@ def test_surrogate_pairs_are_combined(monkeypatch):
 
 
 def test_grid_unit_ignores_missing_space_glyphs():
-    from techbook.engines.native import _grid_unit
+    from pubify.engines.native import _grid_unit
 
     # "$i = $i" without space glyphs: advances of 1 and 2 cells (4.5pt / 9pt)
     assert _grid_unit([4.5, 9.0, 9.0, 4.5, 9.0, 9.0, 4.5]) == pytest.approx(4.5)
@@ -106,7 +106,7 @@ def test_grid_unit_ignores_missing_space_glyphs():
 def test_grid_unit_is_not_the_width_of_narrow_punctuation():
     """A coding face whose "<", "," and ">" step 3.17pt and every other glyph 4.25pt: the
     cell is 4.25pt. Taken as 3.17pt, one space became two ("public  class")."""
-    from techbook.engines.native import _grid_unit
+    from pubify.engines.native import _grid_unit
 
     assert _grid_unit([4.25] * 24 + [3.17] * 3) == pytest.approx(4.25)
     assert _grid_unit([4.25] * 6 + [3.17] * 2 + [8.5] * 2) == pytest.approx(4.25)
@@ -245,7 +245,7 @@ def test_a_listing_and_the_prose_after_it_are_no_command_box(tmp_path):
 
 
 def test_control_characters_become_replacement_chars(monkeypatch):
-    from techbook.engines import native
+    from pubify.engines import native
 
     # U+0002 is pdfium's end-of-line hyphen mark (F-29); other controls are unmappable
     units = [0x41, 0x02, 0x0A, 0xFFFF, 0x03]
@@ -280,7 +280,7 @@ def test_pixel_art_page_is_not_quadratic(tmp_path):
 
 
 def test_font_name_classes():
-    from techbook.engines.native import _BOLD_NAME, _MONO_NAME
+    from pubify.engines.native import _BOLD_NAME, _MONO_NAME
 
     assert _MONO_NAME.search("Sarasa-Fixed-K-Regular") and _MONO_NAME.search("D2Coding")
     assert _MONO_NAME.search("NanumGothicCoding") and _MONO_NAME.search("NanumGothicCoding-Bold")  # ADR-060
@@ -400,7 +400,7 @@ def test_photo_top_moves_below_the_white_margin_over_another_photo():
     white band (F-32); without such a band the box is kept."""
     from PIL import Image, ImageDraw
 
-    from techbook.engines.native import _below_white_band
+    from pubify.engines.native import _below_white_band
 
     img = Image.new("L", (200, 400), 255)
     d = ImageDraw.Draw(img)
@@ -662,7 +662,7 @@ def _split_box_pdf(tmp_path):
 def test_a_command_box_cut_by_the_page_end_is_one_block(tmp_path):
     """ADR-071: the box opened under the last rule of page 1 and closed by the first
     rule of page 2 (AWSとTerraformで学ぶKubernetes 67·110·161쪽) is one code block."""
-    from techbook import cleanup
+    from pubify import cleanup
 
     pdf = _split_box_pdf(tmp_path)
     ir = extract(pdf)["ir"]
@@ -754,7 +754,7 @@ def test_a_page_background_cut_into_strips_is_no_figure(tmp_path):
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfgen import canvas
 
-    from techbook import tiers
+    from pubify import tiers
 
     pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
     buf = io.BytesIO()
@@ -838,7 +838,7 @@ def test_aside_box_titles_and_unnumbered_captions_stand_alone(tmp_path, monkeypa
 
     import re
 
-    from techbook.engines import native
+    from pubify.engines import native
 
     ko = "HYSMyeongJo-Medium"
     pdfmetrics.registerFont(UnicodeCIDFont(ko))
@@ -924,7 +924,7 @@ def test_display_title_lines_and_gloss_heavy_last_line_is_not_a_footnote(tmp_pat
     ("5", 300, 9, "paragraph"),
 ])
 def test_only_isolated_printed_label_is_a_centered_folio(label, x, gap, expected):
-    from techbook.engines.native import _mark_printed_folio
+    from pubify.engines.native import _mark_printed_folio
 
     def paragraph(text, box):
         return {"kind": "paragraph", "content": {"text": text}, "source_spans": [{"bbox": box}]}
@@ -1042,7 +1042,7 @@ def test_text_level_with_a_thumb_index_glyph_is_not_page_furniture(tmp_path):
 
 def test_m_plus_monospace_faces_are_code_faces():
     """Pro Git sets its code in M+ 1mn; its proportional siblings are body faces."""
-    from techbook.engines.native import _MONO_NAME
+    from pubify.engines.native import _MONO_NAME
 
     assert all(_MONO_NAME.search(n) for n in ("c8bf69+mplus1mn-regular", "mplus-1m-bold", "mplus-2m-light"))
     assert not any(_MONO_NAME.search(n) for n in ("mplus1p-regular", "mplus-2c-light", "MPLUS1p-Bold"))
@@ -1051,7 +1051,7 @@ def test_m_plus_monospace_faces_are_code_faces():
 def test_a_line_across_two_ruled_boxes_is_split_per_box():
     """"파드 파드 파드" under two diagram panels side by side, read as one line of the text
     layer (BK-B 33쪽): each panel gets its own words as a label (ADR-060)."""
-    from techbook.engines.native import Char, Line, _split_across
+    from pubify.engines.native import Char, Line, _split_across
 
     def ch(c, x, space=False):
         return Char(c, (x, 100, x + 8, 110), x, 100, 10, "Body", False, space)
@@ -1125,7 +1125,7 @@ def test_a_panel_holding_prose_and_a_listing_is_not_one_code_box(tmp_path):
 def test_a_font_whose_letters_all_step_alike_is_monospace():
     """ADR-061: a code face with no monospace name or flag (NanumGothicCoding) is told by
     its letters' advances; prose letters and tabular digits are not."""
-    from techbook.engines.native import Char, Line, _mark_fixed_by_width
+    from pubify.engines.native import Char, Line, _mark_fixed_by_width
 
     def line(text, font, width):
         x, chars, space = 50.0, [], False
@@ -1152,7 +1152,7 @@ def test_a_font_whose_letters_all_step_alike_is_monospace():
 
 
 def _order_region(text, x, top, kind="paragraph"):
-    from techbook.engines.native import Char, Line, Region
+    from pubify.engines.native import Char, Line, Region
 
     chars = [Char(c, (x + 6 * i, top - 10, x + 6 * i + 6, top), x + 6 * i, top - 10, 10, "Body", False) for i, c in enumerate(text)]
     ln = Line(chars, text)
@@ -1163,7 +1163,7 @@ def test_index_columns_whose_gaps_line_up_are_read_column_by_column():
     """An index in two columns where a letter group ends at the same height in both
     (BK-B 찾아보기): the left column is read to its end before the right one (ADR-062).
     A term beside its description stays a row."""
-    from techbook.engines.native import _xy_order
+    from pubify.engines.native import _xy_order
 
     def group(head, x, top, n):
         return [_order_region(head, x, top, "heading")] + [_order_region(f"{head.lower()}{i} 123", x, top - 20 - 13.5 * i) for i in range(n)]
@@ -1178,7 +1178,7 @@ def test_index_columns_whose_gaps_line_up_are_read_column_by_column():
         rows += [_order_region(f"term{n}", 60, top), _order_region(f"desc{n}a", 200, top), _order_region(f"desc{n}b", 200, top - 30)]
     assert [rg.lines[0].text for rg in _xy_order(rows)] == ["term1", "desc1a", "desc1b", "term2", "desc2a", "desc2b"]
 
-    from techbook.engines.native import Region
+    from pubify.engines.native import Region
 
     grid = []  # numbered step photos, three to a row: read row by row
     for n, (x, top) in enumerate(((60, 700), (200, 700), (340, 700), (60, 450), (200, 450), (340, 450)), 1):

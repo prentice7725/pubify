@@ -5,7 +5,7 @@ import json
 import re
 import zipfile
 
-from techbook.qa.checks import roundtrip
+from pubify.qa.checks import roundtrip
 from tests.test_review import book  # noqa: F401 - fixture
 
 

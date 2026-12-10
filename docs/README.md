@@ -1,4 +1,4 @@
-# TechBook Reflow
+# Pubify
 
 > 기술서적 PDF를 iPhone에서 읽기 편한 **reflowable EPUB3**로 변환하면서, 코드·표·도식의 정보 손실을 검출하고 통제하는 로컬 우선 도구.
 

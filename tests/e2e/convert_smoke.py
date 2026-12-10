@@ -1,4 +1,4 @@
-"""End-to-end smoke for `techbook convert` (contract TR-M0C AC-02).
+"""End-to-end smoke for `pubify convert` (contract TR-M0C AC-02).
 
 Converts the public synthetic fixtures with both writers through the real CLI
 into a temporary directory and checks: exit code contract, EPUBCheck PASS,
@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from techbook import schemas  # noqa: E402
+from pubify import schemas  # noqa: E402
 from tests.fixtures.synthetic_m0b.make_fixtures import HERE as M0B, ensure_fixtures  # noqa: E402
 
 SYN = ROOT / "tests" / "fixtures" / "synthetic"
@@ -30,12 +30,12 @@ def sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-CACHE = Path(tempfile.mkdtemp(prefix="techbook-convert-e2e-cache-"))
+CACHE = Path(tempfile.mkdtemp(prefix="pubify-convert-e2e-cache-"))
 
 
 def run(pdf: Path, out: Path, writer: str) -> int:
     # Both writers share the stage cache, so Docling runs once per fixture.
-    return subprocess.run([sys.executable, "-m", "techbook", "convert", str(pdf), "--out", str(out), "--writer", writer, "--cache-dir", str(CACHE)],
+    return subprocess.run([sys.executable, "-m", "pubify", "convert", str(pdf), "--out", str(out), "--writer", writer, "--cache-dir", str(CACHE)],
                           capture_output=True, text=True, encoding="utf-8", cwd=ROOT).returncode
 
 
@@ -71,7 +71,7 @@ def main() -> int:
     from concurrent.futures import ThreadPoolExecutor
 
     ensure_fixtures(M0B)
-    tmp = Path(tempfile.mkdtemp(prefix="techbook-convert-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pubify-convert-e2e-"))
     failures = []
     # Each conversion is its own process; the fixtures run side by side (REQ-04) and
     # report in input order.

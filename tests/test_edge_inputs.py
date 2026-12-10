@@ -5,7 +5,7 @@ import json
 
 from reportlab.pdfgen import canvas
 
-from techbook.convert import convert
+from pubify.convert import convert
 
 
 def test_a_blank_pdf_makes_a_valid_epub(tmp_path):
@@ -22,7 +22,7 @@ def test_a_blank_pdf_makes_a_valid_epub(tmp_path):
 
 def _row(pieces, base, size=9.57):
     """A line from (text, x) pieces on one baseline, as the text layer joins two labels."""
-    from techbook.engines.native import Char, Line
+    from pubify.engines.native import Char, Line
 
     chars = []
     for text, x in pieces:
@@ -37,7 +37,7 @@ def test_labels_joined_in_rows_are_not_a_paragraph_under_the_picture():
     """KO-AGENTOPS 155쪽: pairs of labels on one baseline come out as one line ("종합 보고서
     종합 보고서", "(Streamlit) AI 에이전트"); three or more of them read as a paragraph set
     under the picture, which was cut above them, and the labels below the cut vanished."""
-    from techbook.engines import native
+    from pubify.engines import native
 
     box = (109.2, 235.1, 430.5, 344.8)
     lines = [_row([("사용자 질의", 130.7), ("사용자 질의", 223.7)], 312.0), _row([("승인/거부", 133.2), ("승인/거부", 233.6)], 297.1),
@@ -50,7 +50,7 @@ def test_labels_joined_in_rows_are_not_a_paragraph_under_the_picture():
 def test_small_print_in_a_drawing_is_not_text_under_it():
     """KO-SCENARIO 221쪽: three-line notes at 5.8 pt in a relation chart (body
     11.7 pt) read as a paragraph under the picture, and the chart was cut."""
-    from techbook.engines import native
+    from pubify.engines import native
 
     box = (148.0, 248.0, 397.0, 474.0)
     notes = []
@@ -64,7 +64,7 @@ def test_small_print_in_a_drawing_is_not_text_under_it():
 def test_labels_centred_in_a_stack_of_boxes_are_no_paragraph():
     """KO-AGENTOPS 412쪽: message boxes stacked at a steady pitch, their labels centred
     (x0 311 to 319, centres 335), read as a paragraph under the picture."""
-    from techbook.engines import native
+    from pubify.engines import native
 
     box = (98.0, 539.0, 458.0, 643.0)
     col = []

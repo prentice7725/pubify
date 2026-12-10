@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import pytest
 
-from techbook.app.server import AppError, Library, clean_name, make_server
+from pubify.app.server import AppError, Library, clean_name, make_server
 
 
 def test_clean_name_keeps_a_plain_name_and_drops_the_rest():
@@ -95,7 +95,7 @@ def test_converting_a_book_again_keeps_its_corrections(synthetic_dir, tmp_path):
     whose block is no longer the same is counted as held, and the rest apply."""
     import json
 
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     lib = Library(tmp_path / "lib", tables="native", convert_opts={"epubcheck": False})
     pdf = synthetic_dir / "text_mixed.pdf"
@@ -124,8 +124,8 @@ def _reviewed_library(synthetic_dir, tmp_path, monkeypatch, reviewer):
     stands in for the model (it gets the corrections path and the book's blocks)."""
     import json
 
-    from techbook import externals
-    from techbook.review import model
+    from pubify import externals
+    from pubify.review import model
 
     lib = Library(tmp_path / "lib", tables="native", convert_opts={"epubcheck": False})
     pdf = synthetic_dir / "text_mixed.pdf"
@@ -174,8 +174,8 @@ def test_a_model_review_started_in_the_app_corrects_the_book_in_place(synthetic_
 def test_a_model_review_that_stops_leaves_the_book_as_it_was(synthetic_dir, tmp_path, monkeypatch):
     import pytest
 
-    from techbook.app.server import AppError
-    from techbook.review import model
+    from pubify.app.server import AppError
+    from pubify.review import model
 
     def reviewer(corrections, blocks):
         raise model.ModelReviewError("the reviewer stopped with an error: not logged in")
@@ -217,7 +217,7 @@ def test_the_library_reads_scanned_pages_when_asked(tmp_path, monkeypatch):
 
 
 def test_the_page_hides_the_ocr_choice_until_the_reader_is_there():
-    from techbook.app.page import PAGE_HTML
+    from pubify.app.page import PAGE_HTML
 
     assert '<label id="ocr-opt" hidden' in PAGE_HTML and 'state.ocr && state.ocr.available' in PAGE_HTML
 
@@ -227,7 +227,7 @@ def test_a_review_of_named_pages_runs_in_batches_and_takes_back_a_wrong_correcti
     look at the corrected pages that withdraws the correction it calls wrong."""
     import json
 
-    from techbook.review import model
+    from pubify.review import model
 
     lib, book_id, out, blocks = _reviewed_library(synthetic_dir, tmp_path, monkeypatch, None)
     paras = [next(b for b in blocks if b["kind"] == "paragraph" and b["id"].startswith(f"p{n}-")) for n in (0, 2)]
@@ -276,7 +276,7 @@ def test_a_review_of_named_pages_runs_in_batches_and_takes_back_a_wrong_correcti
 def test_a_second_look_that_stops_keeps_the_corrections(synthetic_dir, tmp_path, monkeypatch):
     import json
 
-    from techbook.review import model
+    from pubify.review import model
 
     lib, book_id, out, blocks = _reviewed_library(synthetic_dir, tmp_path, monkeypatch, None)
     para = next(b for b in blocks if b["kind"] == "paragraph")
@@ -298,7 +298,7 @@ def test_a_job_that_waits_is_taken_off_the_queue_and_a_running_conversion_is_not
     # ADR-092
     import threading
 
-    from techbook import convert as convert_module
+    from pubify import convert as convert_module
 
     lib = _lib(tmp_path)
     ids = []
@@ -334,7 +334,7 @@ def test_a_model_review_that_is_cancelled_leaves_the_book_as_it_was(synthetic_di
     # ADR-092: the models are ended and the corrections file is what it was
     import threading
 
-    from techbook.review import model
+    from pubify.review import model
 
     lib, book_id, out, blocks = _reviewed_library(synthetic_dir, tmp_path, monkeypatch, None)
     before = (out / "content.json").read_bytes()
@@ -359,7 +359,7 @@ def test_a_model_review_that_is_cancelled_leaves_the_book_as_it_was(synthetic_di
 def test_cancelling_during_the_second_look_keeps_the_corrections(synthetic_dir, tmp_path, monkeypatch):
     import json
 
-    from techbook.review import model
+    from pubify.review import model
 
     lib, book_id, out, blocks = _reviewed_library(synthetic_dir, tmp_path, monkeypatch, None)
     para = next(b for b in blocks if b["kind"] == "paragraph")
@@ -380,7 +380,7 @@ def test_cancelling_during_the_second_look_keeps_the_corrections(synthetic_dir, 
 
 
 def test_pages_are_named_as_a_pdf_viewer_counts_them():
-    from techbook.review import model
+    from pubify.review import model
 
     assert model.parse_pages("33, 365-367,33") == [32, 364, 365, 366]
     for bad in ("", "0", "5-3", "a", "3-"):

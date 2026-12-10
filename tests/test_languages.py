@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from techbook.publish import xhtml
+from pubify.publish import xhtml
 
 SPAN = re.compile(r'<span lang="([^"]+)" xml:lang="\1">([^<]*)</span>')
 

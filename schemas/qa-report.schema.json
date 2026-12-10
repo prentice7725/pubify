@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://techbook-reflow.local/schemas/qa-report.schema.json",
-  "title": "QA report written by `techbook convert`",
+  "title": "QA report written by `pubify convert`",
   "description": "REQUIREMENTS §6. Status axes are in run-status.json; this file holds the evidence behind them.",
   "type": "object",
   "required": [

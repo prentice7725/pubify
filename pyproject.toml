@@ -1,11 +1,11 @@
 [project]
-name = "techbook-reflow"
+name = "pubify"
 version = "0.1.0.dev0"
 description = "Local-first converter from technical-book PDFs to reflowable EPUB 3, with fidelity checks"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-authors = [{ name = "The TechBook Reflow authors" }]
+authors = [{ name = "The Pubify authors" }]
 requires-python = ">=3.12"
 keywords = ["pdf", "epub", "epub3", "ebook", "reflow", "conversion"]
 classifiers = [
@@ -26,14 +26,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Reading scanned pages (techbook convert --ocr, ADR-086). The models are fetched on first use.
+# Reading scanned pages (pubify convert --ocr, ADR-086). The models are fetched on first use.
 ocr = [
   "rapidocr>=3.10",
   "onnxruntime>=1.20",
 ]
 
 [project.scripts]
-techbook = "techbook.cli:main"
+pubify = "pubify.cli:main"
 
 [dependency-groups]
 dev = [
@@ -47,10 +47,10 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/techbook"]
+packages = ["src/pubify"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"schemas" = "techbook/_schemas"
+"schemas" = "pubify/_schemas"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

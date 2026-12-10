@@ -68,7 +68,7 @@ def _fonts() -> None:
 def _canvas(buf: io.BytesIO) -> canvas.Canvas:
     c = canvas.Canvas(buf, pagesize=A4, invariant=1)
     c.setTitle("Synthetic Fixture")
-    c.setAuthor("techbook-reflow tests")
+    c.setAuthor("pubify tests")
     return c
 
 

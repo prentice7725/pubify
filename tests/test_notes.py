@@ -1,9 +1,9 @@
 """Footnote references are linked to their footnotes (notes.link, native._note_marks)."""
 from __future__ import annotations
 
-from techbook import notes, schemas
-from techbook.engines import native
-from techbook.engines.native import Char, Line
+from pubify import notes, schemas
+from pubify.engines import native
+from pubify.engines.native import Char, Line
 
 
 def _line(parts, x=50.0, base=100.0):
@@ -109,7 +109,7 @@ def test_a_full_width_number_may_be_followed_by_ascii_digits():
 
 
 def test_render_links_both_ways(tmp_path):
-    from techbook.publish import xhtml
+    from pubify.publish import xhtml
 
     html = xhtml._with_refs("언어2나 <코드>", [{"offset": 2, "length": 1, "target_block_id": "p0-b2", "id": "nr-p0-b2"}])
     assert html == ('언어<a epub:type="noteref" role="doc-noteref" class="noteref" id="nr-p0-b2" href="#p0-b2">2</a>'
@@ -121,9 +121,9 @@ def test_render_links_both_ways(tmp_path):
 
 
 def test_links_across_documents_point_at_the_document():
-    from techbook.convert import _resolve_note_links
-    from techbook.publish.epub import SpineDoc
-    from techbook.publish.xhtml import Rendered
+    from pubify.convert import _resolve_note_links
+    from pubify.publish.epub import SpineDoc
+    from pubify.publish.xhtml import Rendered
 
     a = Rendered(body='<p id="p0-b1">x<a epub:type="noteref" role="doc-noteref" class="noteref" id="nr-p1-b2" href="#p1-b2">2</a>'
                       '<a epub:type="noteref" role="doc-noteref" class="noteref" id="nr-p9" href="#p9-b1">3</a></p>',
@@ -189,7 +189,7 @@ def test_a_note_read_as_text_or_furniture_becomes_a_footnote_when_referenced():
 
 
 def test_a_reference_in_a_caption_is_linked_and_rendered():
-    from techbook.publish import xhtml
+    from pubify.publish import xhtml
 
     ir = _ir([_blk("p0-b1", "caption", 0, "표 2-1 상대 벤치마크 테스트(단위: 초)20"), _blk("p0-b2", "footnote", 0, "20  아이작 구이.")])
     notes.link(ir, [{"page_index": 0, "block_id": "p0-b1", "label": "20", "before": "(단위:초)"}])
@@ -311,7 +311,7 @@ def test_notes_run_on_to_a_page_of_their_own():
 def test_a_lone_number_at_the_page_foot_does_not_join_the_next_pages_note():
     """JA-TERRAFORM 304쪽: a reference wrapped onto its own line at the foot of the page
     ("12") is no note in progress to continue with "1. awslabs/git-secrets" overleaf."""
-    from techbook import cleanup
+    from pubify import cleanup
 
     ir = _ir_pages([_blk("p0-b1", "footnote", 0, "12"), _blk("p1-b1", "footnote", 1, "awslabs/git-secrets（https://github.com/）")], 2)
     assert cleanup.join_footnotes_across_pages(ir) == 0

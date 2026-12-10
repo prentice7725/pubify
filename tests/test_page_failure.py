@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import json
 
-from techbook import exitcodes
-from techbook.convert import convert
-from techbook.engines import native
+from pubify import exitcodes
+from pubify.convert import convert
+from pubify.engines import native
 
 
 def test_a_page_that_raises_is_kept_as_a_picture_and_the_rest_is_converted(synthetic_dir, tmp_path, monkeypatch):

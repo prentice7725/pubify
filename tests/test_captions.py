@@ -1,7 +1,7 @@
 """A caption and its figure on two pages (ADR-049)."""
 from __future__ import annotations
 
-from techbook import cleanup
+from pubify import cleanup
 
 
 def _blk(bid, kind, page, text="", y=100):
@@ -44,7 +44,7 @@ def test_an_admonition_icon_marks_the_text_after_it():
 
 
 def test_font_awesome_icons_read_as_their_symbols():
-    from techbook.engines.native import _ICON_FONT, _ICON_GLYPHS
+    from pubify.engines.native import _ICON_FONT, _ICON_GLYPHS
 
     assert _ICON_GLYPHS[""] == "ℹ" and _ICON_GLYPHS[""] == "⚠"
     assert _ICON_FONT.search("342f3b+FontAwesome5Free-Solid") and not _ICON_FONT.search("NotoSerif")

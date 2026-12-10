@@ -1,6 +1,6 @@
 """Model review experiment: plant known defects in a clean conversion and score a
 reviewer's rebuild against it. Building what the reviewer sees and applying its
-corrections live in the package (``techbook.review.model``, ``techbook model-review``);
+corrections live in the package (``pubify.review.model``, ``pubify model-review``);
 this module keeps the commands under their old names for the experiment.
 
     uv run python -m bench.model_review bundle BOOK_DIR PDF OUT [--pages 14,15 | --auto 12]
@@ -18,7 +18,7 @@ import json
 import sys
 from pathlib import Path
 
-from techbook.review.model import (HIDE_MAX, KINDS, _load, _page, _paragraph_hints, _rebuild, _text, apply, bundle,  # noqa: F401
+from pubify.review.model import (HIDE_MAX, KINDS, _load, _page, _paragraph_hints, _rebuild, _text, apply, bundle,  # noqa: F401
                                    grow_regions, pick_pages, source_hints, translate)
 
 ROOT = Path(__file__).resolve().parents[1]

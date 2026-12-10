@@ -1,5 +1,5 @@
 """The command line is easy to start with (ADR-058): no --out needed, pages counted
-from 1, exit 0 when no check failed, and techbook doctor."""
+from 1, exit 0 when no check failed, and pubify doctor."""
 from __future__ import annotations
 
 import argparse
@@ -7,8 +7,8 @@ import shutil
 
 import pytest
 
-from techbook import externals
-from techbook.cli import _pages, main
+from pubify import externals
+from pubify.cli import _pages, main
 
 
 def test_pages_count_from_one_as_a_pdf_viewer_does():

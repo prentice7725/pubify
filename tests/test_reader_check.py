@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from techbook import cli, exitcodes, externals, reader, schemas
+from pubify import cli, exitcodes, externals, reader, schemas
 
 CONTAINER = ('<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
              '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')

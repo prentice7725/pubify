@@ -8,8 +8,8 @@ import pytest
 
 from bench.evaluate import char_metrics, code_metrics, order_metrics, table_metrics
 from bench.views import view_from_epub, view_from_ir
-from techbook import schemas
-from techbook.engines.docling_adapter import to_ir
+from pubify import schemas
+from pubify.engines.docling_adapter import to_ir
 
 
 def test_code_metrics_exact_vs_flattened():

@@ -1,4 +1,4 @@
-"""`techbook convert`: writers, EPUBCheck, round trip, overrides, status axes (M0c)."""
+"""`pubify convert`: writers, EPUBCheck, round trip, overrides, status axes (M0c)."""
 from __future__ import annotations
 
 import hashlib
@@ -8,11 +8,11 @@ import zipfile
 
 import pytest
 
-from techbook import exitcodes, schemas
-from techbook.convert import DEFAULT_PANDOC, OverrideError, apply_overrides, convert
-from techbook.engines.native import extract
-from techbook.qa.checks import epubcheck_available
-from techbook.convert import epub_path
+from pubify import exitcodes, schemas
+from pubify.convert import DEFAULT_PANDOC, OverrideError, apply_overrides, convert
+from pubify.engines.native import extract
+from pubify.qa.checks import epubcheck_available
+from pubify.convert import epub_path
 from tests.fixtures.synthetic.make_fixtures import YAML_LINES
 
 needs_epubcheck = pytest.mark.skipif(not epubcheck_available(), reason="EPUBCheck not installed")
@@ -128,7 +128,7 @@ def test_crop_without_text_leaves_out_the_text_over_a_photo(tmp_path):
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfgen import canvas
 
-    from techbook.publish.xhtml import _Cropper
+    from pubify.publish.xhtml import _Cropper
 
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4, invariant=1)
@@ -159,7 +159,7 @@ def test_raster_diagram_and_continuous_tone_crop(tmp_path):
     from PIL import Image, ImageDraw
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfgen import canvas
-    from techbook.publish.xhtml import _Cropper
+    from pubify.publish.xhtml import _Cropper
 
     pdf = tmp_path / "raster.pdf"
     diagram = Image.new("RGB", (128, 128), "white")

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from techbook import convert as C
-from techbook import exitcodes, schemas
-from techbook.convert import BatchInputError, convert_batch, find_pdfs
+from pubify import convert as C
+from pubify import exitcodes, schemas
+from pubify.convert import BatchInputError, convert_batch, find_pdfs
 
 
 def _status(out):
@@ -34,7 +34,7 @@ def test_folder_stands_for_the_pdfs_inside_it(tmp_path):
 
 
 def test_folder_without_pdf_is_an_input_error(tmp_path):
-    from techbook.cli import main
+    from pubify.cli import main
 
     empty = _tree(tmp_path / "empty", ["readme.txt", "sub/x.pdf"])
     with pytest.raises(BatchInputError):
@@ -166,7 +166,7 @@ def test_engine_process_does_not_outlive_ctrl_c(tmp_path, monkeypatch):
 
     import psutil
 
-    from techbook import isolation
+    from pubify import isolation
 
     started = []
     real_popen = isolation.subprocess.Popen
@@ -204,7 +204,7 @@ def test_a_batch_reads_scans_when_asked_and_resume_knows_the_difference(tmp_path
 
 
 def test_the_batch_command_takes_the_ocr_language():
-    from techbook.cli import build_parser
+    from pubify.cli import build_parser
 
     assert build_parser().parse_args(["convert-batch", "books", "--out-dir", "out", "--ocr", "ja"]).ocr == "ja"
     assert build_parser().parse_args(["convert-batch", "books", "--out-dir", "out"]).ocr is None

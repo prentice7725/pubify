@@ -26,11 +26,11 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-from techbook import externals
-from techbook.convert import epub_path
-from techbook.review.model import SHOTS, compose, lint_ids, stack_parts  # noqa: F401  (stack_parts: tests)
+from pubify import externals
+from pubify.convert import epub_path
+from pubify.review.model import SHOTS, compose, lint_ids, stack_parts  # noqa: F401  (stack_parts: tests)
 
-PLAYWRIGHT_PY = externals.playwright_python()  # see techbook.externals
+PLAYWRIGHT_PY = externals.playwright_python()  # see pubify.externals
 
 
 def lint(ir: dict) -> dict:

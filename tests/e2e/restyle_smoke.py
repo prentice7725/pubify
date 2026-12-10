@@ -1,4 +1,4 @@
-"""End-to-end smoke for `techbook restyle` (contract TR-M2-PROFILE AC-03).
+"""End-to-end smoke for `pubify restyle` (contract TR-M2-PROFILE AC-03).
 
 Converts a public synthetic fixture with pictures, then rebuilds its EPUB with the
 compact profile and back with the default one through the real CLI, and checks that
@@ -28,7 +28,7 @@ SYN = ROOT / "tests" / "fixtures" / "synthetic"
 
 
 def cli(*args: str) -> int:
-    return subprocess.run([sys.executable, "-m", "techbook", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT).returncode
+    return subprocess.run([sys.executable, "-m", "pubify", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT).returncode
 
 
 def tree(path: Path) -> dict[str, str]:
@@ -43,7 +43,7 @@ def epub_files(out: Path) -> dict[str, bytes]:
 def main() -> int:
     ensure_fixtures(SYN)
     pdf = SYN / "mixed.pdf"
-    tmp = Path(tempfile.mkdtemp(prefix="techbook-restyle-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pubify-restyle-e2e-"))
     out, cache = tmp / "book", tmp / "cache"
     failures = []
     if cli("convert", str(pdf), "--out", str(out), "--tables", "native", "--cache-dir", str(cache)) != 2:

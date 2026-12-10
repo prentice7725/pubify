@@ -17,7 +17,7 @@ Every ratio carries its denominator so "0 of 0" is never shown as 100 %.
 """
 from __future__ import annotations
 
-from techbook.qa.metrics import (  # noqa: F401  (re-exported for bench users)
+from pubify.qa.metrics import (  # noqa: F401  (re-exported for bench users)
     _code_lines,
     _norm,
     char_metrics,

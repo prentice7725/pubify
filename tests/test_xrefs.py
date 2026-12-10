@@ -1,6 +1,6 @@
 """References to a chapter or a numbered section become links (ADR-083)."""
-from techbook import xrefs
-from techbook.publish import xhtml
+from pubify import xrefs
+from pubify.publish import xhtml
 
 
 def _blk(bid, kind, text, page=0):
@@ -81,9 +81,9 @@ def test_references_to_a_numbered_figure_table_or_listing_are_linked():
 
 
 def test_the_link_is_written_and_resolved_to_its_document():
-    from techbook.convert import _resolve_note_links
-    from techbook.publish.epub import SpineDoc
-    from techbook.publish.xhtml import Rendered
+    from pubify.convert import _resolve_note_links
+    from pubify.publish.epub import SpineDoc
+    from pubify.publish.xhtml import Rendered
 
     c = {"text": "주석1과 13장 <참조>", "note_refs": [{"offset": 2, "length": 1, "target_block_id": "p0-b9", "id": "nr-p0-b9"}],
          "xrefs": [{"offset": 5, "length": 3, "target_block_id": "c13"}, {"offset": 0, "length": 2, "target_block_id": "gone"}]}

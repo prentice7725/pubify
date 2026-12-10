@@ -6,8 +6,8 @@ import json
 import psutil
 import pytest
 
-from techbook.cache import StageCache
-from techbook.review import busy
+from pubify.cache import StageCache
+from pubify.review import busy
 from tests.test_review import _req, book, server  # noqa: F401 - fixtures
 
 

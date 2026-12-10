@@ -1,4 +1,4 @@
-"""End-to-end smoke for `techbook inspect` (contract AC-02 / AC-03).
+"""End-to-end smoke for `pubify inspect` (contract AC-02 / AC-03).
 
 Runs the real CLI as a subprocess on every PDF in a corpus directory (and,
 optionally, the synthetic fixtures) and checks:
@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from techbook import schemas  # noqa: E402
+from pubify import schemas  # noqa: E402
 
 CONTRACT_EXIT_CODES = {0, 2, 3, 4}
 
@@ -48,7 +48,7 @@ def run_inspect(pdf: Path, out_dir: Path) -> tuple[int, dict | None, float, str]
     out = out_dir / (pdf.stem + ".inspect.json")
     t0 = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, "-m", "techbook", "inspect", str(pdf), "--output", str(out)],
+        [sys.executable, "-m", "pubify", "inspect", str(pdf), "--output", str(out)],
         capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
     )
     elapsed = time.monotonic() - t0
@@ -88,7 +88,7 @@ def main() -> int:
         print(f"FAIL: no PDFs in {corpus}")
         return 1
     if ns.out is None:
-        ns.out = Path(tempfile.mkdtemp(prefix="techbook-e2e-"))
+        ns.out = Path(tempfile.mkdtemp(prefix="pubify-e2e-"))
     ns.out.mkdir(parents=True, exist_ok=True)
     print(f"reports: {ns.out}")
     before = snapshot(corpus) if ns.check_immutable else None

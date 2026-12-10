@@ -1,6 +1,6 @@
 # iPhone Apple Books 실기기 확인 (리더 축)
 
-`techbook convert`가 만든 EPUB(`<책 이름>.epub`)을 실제 iPhone의 Apple Books에서 읽고 결과를 기록하는 절차다. 이 확인이 있어야 실행 상태(`run-status.json`)의 `reader` 축이 `NOT_TESTED`에서 바뀐다. 브라우저 화면 캡처(`bench/mobile_check.py`)는 이것을 대신하지 않는다.
+`pubify convert`가 만든 EPUB(`<책 이름>.epub`)을 실제 iPhone의 Apple Books에서 읽고 결과를 기록하는 절차다. 이 확인이 있어야 실행 상태(`run-status.json`)의 `reader` 축이 `NOT_TESTED`에서 바뀐다. 브라우저 화면 캡처(`bench/mobile_check.py`)는 이것을 대신하지 않는다.
 
 ## 1. EPUB을 iPhone으로 옮기기
 
@@ -68,7 +68,7 @@ Windows에서는 AirDrop을 쓸 수 없다. 다음 중 하나를 쓴다.
 그다음 기록한다.
 
 ```powershell
-uv run techbook record-reader "output\books\<책>" --result reader-test.json
+uv run pubify record-reader "output\books\<책>" --result reader-test.json
 ```
 
 다른 빌드의 해시이면 기록을 거부한다. `verified`는 실행 COMPLETE, 규격 PASS, 충실도 PASS(미해결 critical 0), 리더 PASS가 모두 맞을 때만 true가 된다.

@@ -1,4 +1,4 @@
-# TechBook Reflow — 아키텍처 v0.2
+# Pubify — 아키텍처 v0.2
 
 > v0.2(2026-11-25): 파이프라인 구조는 v0.2 재검토 §3을 따른다. 데이터 계약은 `schemas/`의 JSON Schema가 정본이며, 이 문서의 JSON 예시보다 우선한다. 결정 근거는 `DECISIONS.md` ADR-007~012.
 
@@ -110,26 +110,26 @@ PDF (read-only)
 
 ## C.1 엔진 구성 (M0b 결정, ADR-013)
 
-- `src/techbook/engines/native.py`: 텍스트 레이어 글리프 원점과 페이지 객체로 IR을 만든다. 코드는 고정폭 격자로 `logical_text`를 복원하고 줄번호·원문자 콜아웃을 annotation으로 분리한다. 표는 괘선 격자, 그림은 이미지 객체와 벡터 경로 묶음.
-- `src/techbook/engines/docling_adapter.py`: DoclingDocument JSON → IR. 코드에는 쓰지 않는다.
-- `src/techbook/isolation.py`: 외부 엔진 격리 실행(ADR-015).
-- `src/techbook/publish/`: IR → XHTML(블록 id 유지, 원본 crop, 쪽 구분 표식) → EPUB 3. 직접 writer가 기본이다(ADR-016).
-- `src/techbook/qa/checks.py`: EPUBCheck 실행, IR↔EPUB 왕복 대조.
-- `src/techbook/convert.py`: 변환 파이프라인, 상태 4축, 수정 JSON 적용, 검토 페이지(ADR-018).
-- `src/techbook/structure.py`: PDF 책갈피 → IR `sections` → 장 단위 spine 문서(ADR-019).
-- `src/techbook/frontmatter.py`: 표지 쪽을 전체 이미지로, 인쇄 목차를 항목·쪽번호·이동 링크 목록으로 바꾼다(F-20).
-- `src/techbook/cleanup.py`: 표 하이브리드 뒤의 책 단위 정리. 겹친 그림 조각을 합치고 그림 안 라벨을 흡수하며, 반복되는 머리글·바닥글을 걷어낸다(F-21).
+- `src/pubify/engines/native.py`: 텍스트 레이어 글리프 원점과 페이지 객체로 IR을 만든다. 코드는 고정폭 격자로 `logical_text`를 복원하고 줄번호·원문자 콜아웃을 annotation으로 분리한다. 표는 괘선 격자, 그림은 이미지 객체와 벡터 경로 묶음.
+- `src/pubify/engines/docling_adapter.py`: DoclingDocument JSON → IR. 코드에는 쓰지 않는다.
+- `src/pubify/isolation.py`: 외부 엔진 격리 실행(ADR-015).
+- `src/pubify/publish/`: IR → XHTML(블록 id 유지, 원본 crop, 쪽 구분 표식) → EPUB 3. 직접 writer가 기본이다(ADR-016).
+- `src/pubify/qa/checks.py`: EPUBCheck 실행, IR↔EPUB 왕복 대조.
+- `src/pubify/convert.py`: 변환 파이프라인, 상태 4축, 수정 JSON 적용, 검토 페이지(ADR-018).
+- `src/pubify/structure.py`: PDF 책갈피 → IR `sections` → 장 단위 spine 문서(ADR-019).
+- `src/pubify/frontmatter.py`: 표지 쪽을 전체 이미지로, 인쇄 목차를 항목·쪽번호·이동 링크 목록으로 바꾼다(F-20).
+- `src/pubify/cleanup.py`: 표 하이브리드 뒤의 책 단위 정리. 겹친 그림 조각을 합치고 그림 안 라벨을 흡수하며, 반복되는 머리글·바닥글을 걷어낸다(F-21).
 - 1등급 출력(ADR-028): 코드는 줄마다 블록(`xhtml.code_lines_html`), 제목은 목차 단계대로 h1~h6(`structure.heading_levels`), 스파인 문서는 0·1단계 절과 8,000자마다(`structure.documents`).
-- `src/techbook/figures.py`: 흩어진 도식 묶기(ADR-030). 그림이 되지 못한 도형 묶음과 그 라벨·부분 그림을 캡션이나 근접 기준으로 한 그림으로 합친다. `convert`가 정리 단계 앞에서 돈다.
-- `src/techbook/qa/preservation.py`: 보존 검사(ADR-029). IR을 원본 PDF와 쪽 단위로 비교해 빠진 글자·그림, 본문에 남은 쪽 머리글, 어긋난 목차 링크를 검토 힌트로 낸다. `convert`가 QA 보고서 `preservation`에 넣고, `techbook check`와 검토 페이지가 보여 준다.
-- `src/techbook/tiers.py`: 책 등급(ADR-027). native IR에서 숫자를 재 등급을 제안하고, 등급 파일·`--tier`를 적용한다. `convert`는 native 추출 직후 등급을 정하고 3등급이면 `kept-pdf.json`만 남긴다.
-- `src/techbook/publish/profile.py`: 스타일 프로파일(M2, ADR-024). 그림·코드·본문 표시 설정과 그에 맞는 CSS. `convert.restyle`은 저장된 IR에서 게시 단계(`_emit`)만 다시 돈다.
-- `src/techbook/review/`: 검토 GUI(M2, ADR-023). `server.py`는 127.0.0.1 전용 표준 라이브러리 서버와 API, `page.py`는 화면(HTML·CSS·JS 한 파일). 교정은 `convert.apply_reparse`(쪽 재처리, 정리 전)와 `convert.apply_overrides`(정리 뒤)가 적용하고, 그린 영역은 그다음 `regions.apply_regions`(ADR-026)가 적용한다.
+- `src/pubify/figures.py`: 흩어진 도식 묶기(ADR-030). 그림이 되지 못한 도형 묶음과 그 라벨·부분 그림을 캡션이나 근접 기준으로 한 그림으로 합친다. `convert`가 정리 단계 앞에서 돈다.
+- `src/pubify/qa/preservation.py`: 보존 검사(ADR-029). IR을 원본 PDF와 쪽 단위로 비교해 빠진 글자·그림, 본문에 남은 쪽 머리글, 어긋난 목차 링크를 검토 힌트로 낸다. `convert`가 QA 보고서 `preservation`에 넣고, `pubify check`와 검토 페이지가 보여 준다.
+- `src/pubify/tiers.py`: 책 등급(ADR-027). native IR에서 숫자를 재 등급을 제안하고, 등급 파일·`--tier`를 적용한다. `convert`는 native 추출 직후 등급을 정하고 3등급이면 `kept-pdf.json`만 남긴다.
+- `src/pubify/publish/profile.py`: 스타일 프로파일(M2, ADR-024). 그림·코드·본문 표시 설정과 그에 맞는 CSS. `convert.restyle`은 저장된 IR에서 게시 단계(`_emit`)만 다시 돈다.
+- `src/pubify/review/`: 검토 GUI(M2, ADR-023). `server.py`는 127.0.0.1 전용 표준 라이브러리 서버와 API, `page.py`는 화면(HTML·CSS·JS 한 파일). 교정은 `convert.apply_reparse`(쪽 재처리, 정리 전)와 `convert.apply_overrides`(정리 뒤)가 적용하고, 그린 영역은 그다음 `regions.apply_regions`(ADR-026)가 적용한다.
 - `bench/side_by_side.py` + `bench/epub_page_shots.py`: 원본 쪽과 휴대폰 폭 EPUB 화면을 나란히 놓은 검토 이미지와 재조판 결함 자동 검사(F-25).
-- `src/techbook/engines/hybrid.py`: 표 후보 쪽에서 Docling 구조 + native 글자(ADR-020).
-- `src/techbook/cache.py`: 단계 캐시(입력 해시·쪽·단계 코드 버전·설정 키, ADR-021). `convert-batch`는 책 단위로 실패를 격리하고, 폴더 입력·Ctrl+C 취소·책별 진행을 `batch-status.json`에 남긴다(ADR-025).
-- `src/techbook/qa/fidelity.py`, `qa/metrics.py`: golden 쪽의 충실도 축(벤치와 같은 지표).
-- `src/techbook/reader.py`: 실기기 결과를 빌드 해시에 묶어 리더 축에 기록(ADR-022).
+- `src/pubify/engines/hybrid.py`: 표 후보 쪽에서 Docling 구조 + native 글자(ADR-020).
+- `src/pubify/cache.py`: 단계 캐시(입력 해시·쪽·단계 코드 버전·설정 키, ADR-021). `convert-batch`는 책 단위로 실패를 격리하고, 폴더 입력·Ctrl+C 취소·책별 진행을 `batch-status.json`에 남긴다(ADR-025).
+- `src/pubify/qa/fidelity.py`, `qa/metrics.py`: golden 쪽의 충실도 축(벤치와 같은 지표).
+- `src/pubify/reader.py`: 실기기 결과를 빌드 해시에 묶어 리더 축에 기록(ADR-022).
 - `bench/`: 구간 선정, golden 초안·검토, 엔진 실행·평가·집계. 완성 EPUB만 내는 엔진은 EPUB에서 뽑은 공통 뷰로 비교한다(R-11).
 
 ## D. 고위험 알고리즘 정책
@@ -182,14 +182,14 @@ CSS는 **권고**이지 Apple Books의 재페이지화 엔진에 대한 강제 �
 
 ## F. CLI 계약 초안
 
-> M0a 구현: `techbook inspect <pdf> [--output FILE] [--max-pages N] [--timeout S]` 만 동작한다. 출력은 `schemas/preflight.schema.json`을 따르고 자기 검증에 실패하면 종료 코드 4. 종료 코드는 ADR-011. 나머지 명령은 아직 목표 API다.
+> M0a 구현: `pubify inspect <pdf> [--output FILE] [--max-pages N] [--timeout S]` 만 동작한다. 출력은 `schemas/preflight.schema.json`을 따르고 자기 검증에 실패하면 종료 코드 4. 종료 코드는 ADR-011. 나머지 명령은 아직 목표 API다.
 
 ```powershell
-techbook inspect "book.pdf" --output "out/inspect.json"
-techbook convert "book.pdf" --output "out/book.epub" --profile iphone-books
-techbook convert "books/*.pdf" --output-dir "out" --resume
-techbook verify "out/book.epub" --against "book.pdf" --golden "private/golden.json"
-techbook review "out/qa-report.json" --open-local
+pubify inspect "book.pdf" --output "out/inspect.json"
+pubify convert "book.pdf" --output "out/book.epub" --profile iphone-books
+pubify convert "books/*.pdf" --output-dir "out" --resume
+pubify verify "out/book.epub" --against "book.pdf" --golden "private/golden.json"
+pubify review "out/qa-report.json" --open-local
 ```
 
 ## G. 구현 기술 선택 게이트

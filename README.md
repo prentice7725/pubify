@@ -1,8 +1,8 @@
-# TechBook Reflow
+# Pubify
 
 Turn the PDF of a technical book into a **reflowable EPUB 3** that reads well on a phone, and know what the conversion lost.
 
-TechBook Reflow runs on your own machine. It extracts the text layer of a PDF, rebuilds headings, paragraphs, lists, code, tables, figures, footnotes and the table of contents, and writes an EPUB 3 together with a QA report: what was checked, what passed, and which pages a person should look at.
+Pubify runs on your own machine. It extracts the text layer of a PDF, rebuilds headings, paragraphs, lists, code, tables, figures, footnotes and the table of contents, and writes an EPUB 3 together with a QA report: what was checked, what passed, and which pages a person should look at.
 
 > **Status: alpha.** It has been developed against about twenty Korean, Japanese and English books, technical books first. Expect wrong guesses on layouts it has not seen. Bug reports with page descriptions are very welcome, see [Reporting problems](#reporting-problems).
 
@@ -22,9 +22,9 @@ TechBook Reflow runs on your own machine. It extracts the text layer of a PDF, r
 Python 3.12 or newer.
 
 ```sh
-pip install git+https://github.com/<owner>/techbook-reflow
+pip install git+https://github.com/<owner>/pubify
 # or, with uv
-uv tool install git+https://github.com/<owner>/techbook-reflow
+uv tool install git+https://github.com/<owner>/pubify
 ```
 
 Optional tools, found on the PATH or configured (see below):
@@ -33,17 +33,17 @@ Optional tools, found on the PATH or configured (see below):
 |---|---|---|
 | [EPUBCheck](https://github.com/w3c/epubcheck) (Java) | standard conformance check of the EPUB | the check is reported as NOT_RUN |
 | [Docling](https://github.com/docling-project/docling) | harder tables, on candidate pages only | tables come from the native engine |
-| [RapidOCR](https://github.com/RapidAI/RapidOCR) (`pip install "techbook-reflow[ocr]"`) | reading scanned pages with `techbook convert --ocr ko` (or `ja`, `en`; also `convert-batch --ocr` and a choice in `techbook app`) | pages without a text layer stay pictures |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) (`pip install "pubify[ocr]"`) | reading scanned pages with `pubify convert --ocr ko` (or `ja`, `en`; also `convert-batch --ocr` and a choice in `pubify app`) | pages without a text layer stay pictures |
 | [Pandoc](https://pandoc.org/) | the alternative `--writer pandoc` | use the default writer |
 
-Tools are looked for in this order: an environment variable (`TECHBOOK_EPUBCHECK_JAR` or `TECHBOOK_EPUBCHECK`, `TECHBOOK_DOCLING`, `TECHBOOK_PANDOC`, `TECHBOOK_JAVA`), the file `~/.techbook/config.json` (`{"epubcheck_jar": "...", "docling": "...", "engines_dir": "..."}`), then the PATH. Details: [src/techbook/externals.py](src/techbook/externals.py).
+Tools are looked for in this order: an environment variable (`TECHBOOK_EPUBCHECK_JAR` or `TECHBOOK_EPUBCHECK`, `TECHBOOK_DOCLING`, `TECHBOOK_PANDOC`, `TECHBOOK_JAVA`), the file `~/.techbook/config.json` (`{"epubcheck_jar": "...", "docling": "...", "engines_dir": "..."}`), then the PATH. Details: [src/pubify/externals.py](src/pubify/externals.py).
 
 ## Use
 
 The easiest way is the page in your browser:
 
 ```sh
-techbook app
+pubify app
 ```
 
 It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions and download the EPUBs; each book shows the pages worth comparing with the PDF and opens them side by side. Books are kept in `~/TechBook` (`--library` to change it).
@@ -51,53 +51,53 @@ It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions 
 From the command line:
 
 ```sh
-techbook convert book.pdf
+pubify convert book.pdf
 ```
 
-This writes `book.epub` in the current folder and its reports in `book.techbook/`: `qa-report.json` (what was checked and found), `content.json` (the book as blocks), `run-status.json` and `review/`. At the end it prints where the EPUB is, whether EPUBCheck passed, and the pages worth comparing with the PDF. `--out folder` puts everything in one folder instead. An existing `book.epub` that techbook did not make is never overwritten.
+This writes `book.epub` in the current folder and its reports in `book.techbook/`: `qa-report.json` (what was checked and found), `content.json` (the book as blocks), `run-status.json` and `review/`. At the end it prints where the EPUB is, whether EPUBCheck passed, and the pages worth comparing with the PDF. `--out folder` puts everything in one folder instead. An existing `book.epub` that pubify did not make is never overwritten.
 
 Pages are counted from 1, as a PDF viewer does: `--pages 1-20,35`. The exit code is `0` when the book was converted and no check failed, `3` when the input could not be read and `4` when a check failed. With `--strict`, a book that still needs a review or a test on a device exits `2`.
 
-`techbook doctor` shows which optional tools were found and what each one adds.
+`pubify doctor` shows which optional tools were found and what each one adds.
 
 ```sh
-techbook convert-batch books/ --out-dir out --resume   # many books; one failure does not stop the rest
-techbook check book.techbook --pdf book.pdf             # the preservation check again
-techbook review book.techbook --pdf book.pdf            # review and correct in the browser (127.0.0.1 only)
-techbook tier books/                                    # which books suit reflowing at all
-techbook reader-check book.techbook                     # what does not fit a phone screen (needs Playwright, below)
+pubify convert-batch books/ --out-dir out --resume   # many books; one failure does not stop the rest
+pubify check book.techbook --pdf book.pdf             # the preservation check again
+pubify review book.techbook --pdf book.pdf            # review and correct in the browser (127.0.0.1 only)
+pubify tier books/                                    # which books suit reflowing at all
+pubify reader-check book.techbook                     # what does not fit a phone screen (needs Playwright, below)
 ```
 
-`techbook reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
+`pubify reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
 
-`techbook --help` and `techbook <command> --help` list every option: page ranges, style profiles (`--profile compact`), reviewer corrections (`--overrides`), title and author.
+`pubify --help` and `pubify <command> --help` list every option: page ranges, style profiles (`--profile compact`), reviewer corrections (`--overrides`), title and author.
 
 ### Model review with Claude Code
 
 A reviewer model can check the structure of a converted book. It is shown the pages most worth a look, or the pages you name (each source page next to the EPUB at phone width), and what it finds becomes corrections: a heading read as text, a split paragraph, a scattered diagram, a reading order across two columns. The text itself is not changed, with one exception: in a listing read by OCR the reviewer corrects misread characters against the page picture (in a test it set right eight of the nineteen listings that had one and touched none of the thirty-nine that were right; a listing it went over is still not a checked one). The book is rebuilt with the corrections, the corrected pages are shown to the model once more, and a correction that made the book differ from the source is taken back.
 
-In `techbook app` a converted book has an "AI 검수" button; a review that runs can be cancelled there, and the book stays as it was unless the corrections are already in it. From the command line:
+In `pubify app` a converted book has an "AI 검수" button; a review that runs can be cancelled there, and the book stays as it was unless the corrections are already in it. From the command line:
 
 ```sh
-techbook model-review run book.techbook book.pdf                 # 12 pages picked for you
-techbook model-review run book.techbook book.pdf --pages 33,365-369
+pubify model-review run book.techbook book.pdf                 # 12 pages picked for you
+pubify model-review run book.techbook book.pdf --pages 33,365-369
 ```
 
-It needs [Claude Code](https://claude.com/claude-code) installed and signed in on this computer (`techbook doctor` shows whether it was found) and, for the phone screenshots, a Python with Playwright and Chromium named by `TECHBOOK_PLAYWRIGHT_PY`. The pictures of the reviewed pages go to the Claude model through your Claude Code; nothing else leaves your computer. Up to 60 pages go into one review, 15 to each run of the model.
+It needs [Claude Code](https://claude.com/claude-code) installed and signed in on this computer (`pubify doctor` shows whether it was found) and, for the phone screenshots, a Python with Playwright and Chromium named by `TECHBOOK_PLAYWRIGHT_PY`. The pictures of the reviewed pages go to the Claude model through your Claude Code; nothing else leaves your computer. Up to 60 pages go into one review, 15 to each run of the model.
 
 ## What it does not do (yet)
 
 - Scanned PDFs are read only when you ask for it (`--ocr ko`), on your computer; RapidOCR fetches its models the first time. Expect mistakes: about one character in fifty and one space in fifteen on clean pages. A scan has no fonts and no drawn rules, so listings and tables are told by what the page picture shows (the signs of a program, rules and tinted boxes) and less surely than from a text layer: a table without rules, or a listing that is neither boxed nor full of program signs, comes out as paragraphs. Without `--ocr` a scanned page stays a picture. A page whose text layer holds the wrong characters (a broken font map) is treated the same way: a picture, or read with `--ocr`.
 - DRM-protected PDFs.
-- Books whose pages are mostly pictures or free layouts (magazines, picture books, many cookbooks). `techbook tier` suggests keeping those as PDF.
+- Books whose pages are mostly pictures or free layouts (magazines, picture books, many cookbooks). `pubify tier` suggests keeping those as PDF.
 
 ## Legal
 
-Convert only files you have the right to use. The EPUB is for your own reading; converting a book does not give you the right to share it. TechBook Reflow does not send your files anywhere.
+Convert only files you have the right to use. The EPUB is for your own reading; converting a book does not give you the right to share it. Pubify does not send your files anywhere.
 
 ## Reporting problems
 
-Please do not attach a book you do not own the rights to. Describe the page instead: the book's language and kind, the page number, what the PDF shows and what the EPUB shows, and the relevant lines of `qa-report.json` (`techbook check` prints the pages it flags). A screenshot of a few lines is fine where the publisher allows quoting.
+Please do not attach a book you do not own the rights to. Describe the page instead: the book's language and kind, the page number, what the PDF shows and what the EPUB shows, and the relevant lines of `qa-report.json` (`pubify check` prints the pages it flags). A screenshot of a few lines is fine where the publisher allows quoting.
 
 ## How it is built
 
@@ -109,6 +109,6 @@ Development: `uv sync` then `uv run pytest -q`. Tests use only synthetic PDFs ma
 
 ## License
 
-[Apache License 2.0](LICENSE). Copyright 2026 The TechBook Reflow authors.
+[Apache License 2.0](LICENSE). Copyright 2026 The Pubify authors.
 
-TechBook Reflow calls Docling (MIT), EPUBCheck (BSD-3-Clause) and Pandoc (GPL) as separate programs when they are installed; it does not include them.
+Pubify calls Docling (MIT), EPUBCheck (BSD-3-Clause) and Pandoc (GPL) as separate programs when they are installed; it does not include them.

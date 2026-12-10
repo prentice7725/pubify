@@ -1,6 +1,6 @@
 # 모델 검수 첫 실험 (2026-11-28)
 
-변환한 EPUB을 모델이 원본 PDF 쪽과 휴대폰 화면을 나란히 보고 교정할 수 있는지 확인했다. 정답을 알 수 있도록 정상 변환본에 결함을 심고, 모델이 쓴 교정을 적용해 다시 빌드한 뒤 정상본과 비교했다. 흐름과 명령은 `.claude/skills/epub-review/SKILL.md`, 검수 지시문은 `src/techbook/review/reviewer.md`, 도구는 `bench/model_review.py`에 있다.
+변환한 EPUB을 모델이 원본 PDF 쪽과 휴대폰 화면을 나란히 보고 교정할 수 있는지 확인했다. 정답을 알 수 있도록 정상 변환본에 결함을 심고, 모델이 쓴 교정을 적용해 다시 빌드한 뒤 정상본과 비교했다. 흐름과 명령은 `.claude/skills/epub-review/SKILL.md`, 검수 지시문은 `src/pubify/review/reviewer.md`, 도구는 `bench/model_review.py`에 있다.
 
 ## 설정
 

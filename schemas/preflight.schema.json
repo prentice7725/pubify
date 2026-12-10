@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://techbook-reflow.local/schemas/preflight.schema.json",
-  "title": "Preflight (triage) report produced by `techbook inspect`",
+  "title": "Preflight (triage) report produced by `pubify inspect`",
   "description": "FR-001. One file per input PDF. Describes the source without interpreting content.",
   "type": "object",
   "required": ["schema", "schema_version", "generated_at", "tool", "input", "execution", "document", "classification", "pages", "summary", "issues"],
@@ -15,7 +15,7 @@
       "required": ["name", "version", "dependencies"],
       "additionalProperties": false,
       "properties": {
-        "name": {"const": "techbook"},
+        "name": {"enum": ["pubify", "techbook"]},
         "version": {"type": "string"},
         "dependencies": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/tool_version"}}
       }

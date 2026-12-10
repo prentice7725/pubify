@@ -1,4 +1,4 @@
-"""End-to-end smoke for `techbook convert-batch` and `record-reader` (contract TR-M1 AC-03).
+"""End-to-end smoke for `pubify convert-batch` and `record-reader` (contract TR-M1 AC-03).
 
 * a batch of three synthetic PDFs where one is unreadable: the bad one fails
   with exit 3, the others finish (failure isolation, US-06);
@@ -20,18 +20,18 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from techbook.convert import epub_path
+from pubify.convert import epub_path
 
 ROOT = Path(__file__).resolve().parents[2]
 SYN = ROOT / "tests" / "fixtures" / "synthetic"
 
 
 def cli(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-m", "techbook", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+    return subprocess.run([sys.executable, "-m", "pubify", *args], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 
 def main() -> int:
-    tmp = Path(tempfile.mkdtemp(prefix="techbook-batch-e2e-"))
+    tmp = Path(tempfile.mkdtemp(prefix="pubify-batch-e2e-"))
     out, cache = tmp / "books", tmp / "cache"
     pdfs = [str(SYN / "text_mixed.pdf"), str(SYN / "not_a_pdf.pdf"), str(SYN / "mixed.pdf")]
     failures = []

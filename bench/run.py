@@ -2,7 +2,7 @@
 
 Each run unit is one split ("dev" or "holdout") of one book: its pages are copied
 into a subset PDF (private, under the output dir) and every engine converts that
-subset in an isolated, offline child process (``techbook.isolation``).
+subset in an isolated, offline child process (``pubify.isolation``).
 
     uv run python -m bench.run --engines native,docling,daikeren,pdf2epub --split all --out output/bench/<id>
     uv run python -m bench.run --engines native --split dev --smoke      # contract AC-03
@@ -26,22 +26,22 @@ import pypdfium2 as pdfium
 
 from bench.evaluate import evaluate
 from bench.views import view_from_epub, view_from_ir
-from techbook import externals
-from techbook import schemas
-from techbook.engines.docling_adapter import to_ir as docling_to_ir
-from techbook.isolation import build_env, run
-from techbook.convert import epub_path
+from pubify import externals
+from pubify import schemas
+from pubify.engines.docling_adapter import to_ir as docling_to_ir
+from pubify.isolation import build_env, run
+from pubify.convert import epub_path
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINES_DIR = externals.engines_dir() or ROOT / "engines"  # comparison engines; see techbook.externals
+ENGINES_DIR = externals.engines_dir() or ROOT / "engines"  # comparison engines; see pubify.externals
 DOCLING_MODELS = Path(os.environ.get("DOCLING_ARTIFACTS_PATH", Path.home() / ".cache" / "docling" / "models"))
 PANDOC_DIR = ENGINES_DIR / "pandoc" / "pandoc-3.14"
 TIMEOUT = {"native_hybrid": 3600, "native_direct": 600, "native_pandoc": 600, "native": 300, "docling": 1800, "daikeren": 1800, "daikeren_wincwd": 1800, "pdf2epub": 900}
 ENGINE_VERSIONS = {
-    "native_hybrid": "techbook convert --writer direct --tables hybrid (native IR + Docling tables on candidate pages, EPUBCheck 5.4.0)",
-    "native_direct": "techbook convert --writer direct --tables native (native IR, own EPUB writer, EPUBCheck 5.4.0)",
-    "native_pandoc": "techbook convert --writer pandoc (native IR, pandoc 3.14, EPUBCheck 5.4.0)",
-    "native": "techbook 0.0.1",
+    "native_hybrid": "pubify convert --writer direct --tables hybrid (native IR + Docling tables on candidate pages, EPUBCheck 5.4.0)",
+    "native_direct": "pubify convert --writer direct --tables native (native IR, own EPUB writer, EPUBCheck 5.4.0)",
+    "native_pandoc": "pubify convert --writer pandoc (native IR, pandoc 3.14, EPUBCheck 5.4.0)",
+    "native": "pubify 0.0.1",
     "docling": "docling 2.115.0 (docling-core 2.108.0, torch 2.15.0 cpu)",
     "daikeren": "pdf-to-epub 0.1.0 @03f0251 (docling 2.115.0, pandoc 3.14)",
     "daikeren_wincwd": "pdf-to-epub 0.1.0 @03f0251, run with cwd at the drive root (Windows path workaround, engine code unchanged)",
@@ -98,7 +98,7 @@ def run_engine(engine: str, subset: Path, unit: dict, work: Path) -> tuple[dict,
         out = work / "conv"
         writer = "pandoc" if engine == "native_pandoc" else "direct"
         tables = "hybrid" if engine == "native_hybrid" else "native"
-        res = run([sys.executable, "-m", "techbook", "convert", str(subset), "--out", str(out), "--writer", writer, "--tables", tables], work, env, TIMEOUT[engine])
+        res = run([sys.executable, "-m", "pubify", "convert", str(subset), "--out", str(out), "--writer", writer, "--tables", tables], work, env, TIMEOUT[engine])
         epub = epub_path(out)
         rec = res.to_dict()
         if (out / "qa-report.json").exists():
@@ -112,7 +112,7 @@ def run_engine(engine: str, subset: Path, unit: dict, work: Path) -> tuple[dict,
     if engine == "native":
         env = build_env([Path(sys.executable).parent])
         out = work / "ir.json"
-        res = run([sys.executable, "-m", "techbook", "extract", str(subset), "--output", str(out)], work, env, TIMEOUT[engine])
+        res = run([sys.executable, "-m", "pubify", "extract", str(subset), "--output", str(out)], work, env, TIMEOUT[engine])
         view = None
         if out.exists():
             data = json.loads(out.read_text(encoding="utf-8"))
@@ -205,7 +205,7 @@ def main(argv=None) -> int:
     ap.add_argument("--reuse", action="store_true", help="re-evaluate saved engine outputs instead of running engines again")
     ns = ap.parse_args(argv)
 
-    out = (ns.out or Path(tempfile.mkdtemp(prefix="techbook-bench-"))).resolve()
+    out = (ns.out or Path(tempfile.mkdtemp(prefix="pubify-bench-"))).resolve()
     if ns.smoke and ns.out is None:
         print(f"smoke output: {out}")
     selection = json.loads(ns.selection.read_text(encoding="utf-8"))

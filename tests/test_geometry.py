@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from techbook.geometry import apply, canonical_size, invert, user_to_canonical
+from pubify.geometry import apply, canonical_size, invert, user_to_canonical
 
 CROP = (10.0, 20.0, 585.0, 822.0)  # w=575, h=802
 

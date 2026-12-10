@@ -1,7 +1,7 @@
 """Ruled tables drawn cell by cell, and open at the sides (ADR-041)."""
 from __future__ import annotations
 
-from techbook.engines import native
+from pubify.engines import native
 
 XS = [105.0, 189.0, 273.0, 357.0, 441.0]  # column edges
 YS = [287.0, 268.0, 248.0, 229.0, 210.0]  # row edges, top down
@@ -63,7 +63,7 @@ def test_rules_broken_at_merged_cells_still_mark_a_table_page():
     """PHP 229쪽: the rules of a table with merged cells stop at the spans, and the
     lowest is drawn twice. Counted by position, from the length of their pieces, the
     page has three rules over 40% of its width and goes to Docling."""
-    from techbook.engines import hybrid
+    from pubify.engines import hybrid
 
     h = [_h(443.7, 98.9, 525.3), _h(443.7, 98.9, 525.3), _h(464.07, 98.9, 220.2), _h(464.07, 297.6, 525.3),
          _h(484.35, 152.1, 220.2), _h(484.35, 418.1, 525.3), _h(504.7, 98.9, 298.3), _h(504.7, 418.1, 525.3)]

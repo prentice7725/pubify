@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from techbook import cleanup, figures
-from techbook.convert import convert
-from techbook.engines.native import extract
-from techbook.qa import preservation as P
+from pubify import cleanup, figures
+from pubify.convert import convert
+from pubify.engines.native import extract
+from pubify.qa import preservation as P
 
 PROSE = "This paragraph is ordinary body text that fills the line of the page as prose does."
 
@@ -371,8 +371,8 @@ def test_a_column_of_cells_is_a_drawing(tmp_path):
     from reportlab.lib.pagesizes import A5
     from reportlab.pdfgen import canvas
 
-    from techbook.geometry import crop_box, user_to_canonical
-    from techbook.qa import preservation
+    from pubify.geometry import crop_box, user_to_canonical
+    from pubify.qa import preservation
 
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A5, invariant=1)
@@ -406,7 +406,7 @@ def test_a_region_takes_in_the_whole_panel_it_mostly_covers():
 
 def test_marks_drawn_beside_a_figure_join_it_with_their_labels():
     """KO-SCENARIO 60쪽: circles "목 대 고 결" 12 pt left of the strips they mark."""
-    from techbook import figures
+    from pubify import figures
 
     fig = _b("p0-d01", "figure", "", (127, 179, 398, 281))
     fig["content"] = {"asset_id": "p0-d01-img", "origin": "vector", "alt": "목적 대립"}
@@ -421,7 +421,7 @@ def test_marks_drawn_beside_a_figure_join_it_with_their_labels():
 
 
 def test_a_part_that_runs_into_another_figure_stays_out():
-    from techbook import figures
+    from pubify import figures
 
     a = _b("p0-d01", "figure", "", (100, 100, 200, 200))
     a["content"] = {"asset_id": "a", "origin": "raster", "alt": ""}

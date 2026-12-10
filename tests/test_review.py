@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from techbook.convert import OverrideError, apply_overrides, block_target, convert, epub_path, rebuild_options
+from pubify.convert import OverrideError, apply_overrides, block_target, convert, epub_path, rebuild_options
 
 
 def _blk(bid, kind, page, text):
@@ -65,7 +65,7 @@ def book(synthetic_dir, tmp_path_factory):
 
 @pytest.fixture()
 def server(book, tmp_path):
-    from techbook.review.server import ReviewApp, make_server
+    from pubify.review.server import ReviewApp, make_server
 
     out, pdf = book
     app = ReviewApp(out, pdf, tables="native", author="tester", convert_opts={"epubcheck": False})
@@ -142,7 +142,7 @@ def test_security_host_token_and_routes(server):
 
 
 def test_security_rejects_a_pdf_that_is_not_the_source(book, tmp_path):
-    from techbook.review.server import ReviewApp, ReviewError
+    from pubify.review.server import ReviewApp, ReviewError
 
     out, pdf = book
     other = tmp_path / "other.pdf"
@@ -152,7 +152,7 @@ def test_security_rejects_a_pdf_that_is_not_the_source(book, tmp_path):
 
 
 def test_security_server_binds_to_loopback_only(book):
-    from techbook.review.server import ReviewApp, make_server
+    from pubify.review.server import ReviewApp, make_server
 
     out, pdf = book
     srv = make_server(ReviewApp(out, pdf, tables="native"), 0)
@@ -181,7 +181,7 @@ def test_server_refuses_a_page_rerun_mixed_with_corrections_on_that_page(server)
 def test_an_editable_block_is_served_whole(book, tmp_path):
     """The editor saves the text the page was given, so a long paragraph or listing is
     not cut for the page: a cut one lost its end on the first save."""
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     out, pdf = book
     copy = tmp_path / "book"
@@ -210,7 +210,7 @@ def _opf(out, tag):
 def test_a_rebuild_builds_the_book_the_way_it_was_converted(synthetic_dir, tmp_path):
     """A rebuild from the review page asks for what the conversion was asked for (ADR-074):
     it used to convert every page with the default profile and the PDF's own title."""
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     pdf, out = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
     convert(pdf, out, pages=[0, 1], tables="native", epubcheck=False, title="내 제목", authors=["지은이"], profile="compact", tier=2)
@@ -229,7 +229,7 @@ def test_a_rebuild_builds_the_book_the_way_it_was_converted(synthetic_dir, tmp_p
 def test_a_rebuild_does_not_turn_a_forced_book_back_into_a_kept_pdf(synthetic_dir, tmp_path):
     """A keep-as-PDF book converted with --force stays a converted book when it is
     rebuilt: the rebuild used to leave only kept-pdf.json and report success."""
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     pdf, out = tmp_path / "book.pdf", tmp_path / "out"
     shutil.copy2(synthetic_dir / "text_mixed.pdf", pdf)
@@ -295,7 +295,7 @@ def test_corrections_written_one_after_another_on_one_block_all_apply():
 def test_the_review_page_records_the_target_and_shows_what_was_held(synthetic_dir, tmp_path):
     """The page stores what each corrected block was; a rebuild applies the corrections
     again and again, and reports one whose block is no longer the same."""
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     pdf, copy = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
     convert(pdf, copy, tables="native", epubcheck=False)
@@ -326,7 +326,7 @@ def test_the_review_page_records_the_target_and_shows_what_was_held(synthetic_di
 def test_a_rebuild_keeps_the_report_of_the_model_review(synthetic_dir, tmp_path):
     """A rebuild replaces the book folder; the model review's report (what it corrected
     and what it could not) stays in it for the person who reviews next."""
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     pdf, out = synthetic_dir / "text_mixed.pdf", tmp_path / "book"
     convert(pdf, out, tables="native", epubcheck=False)
@@ -342,7 +342,7 @@ def test_a_rebuild_keeps_the_report_of_the_model_review(synthetic_dir, tmp_path)
 def test_the_review_page_gets_what_the_model_review_could_not_correct(book, tmp_path):
     """The model review leaves its open points in model-review.json; the page lists
     them with their page and block (ADR-079). A broken or missing file gives none."""
-    from techbook.review.server import ReviewApp
+    from pubify.review.server import ReviewApp
 
     out, pdf = book
     copy = tmp_path / "book"

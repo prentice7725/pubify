@@ -29,7 +29,7 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
-from pubify import __version__
+from pubify import __version__, progress
 from pubify.geometry import bbox_to_canonical, canonical_size, crop_box, media_box, user_to_canonical
 from pubify.preflight import sha256_file
 
@@ -2183,7 +2183,8 @@ def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: flo
         pages = list(range(n)) if pages is None else pages
         geoms, blocks, issues, marks, scripts, ocr_pages = [], [], [], [], [], []
         failed: list[int] = []
-        for pi in pages:
+        for done, pi in enumerate(pages):
+            progress.report("native", done, len(pages))
             page = pdf[pi]
             try:
                 crop, rot = crop_box(page), page.get_rotation()

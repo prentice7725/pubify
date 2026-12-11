@@ -94,6 +94,25 @@ def _cmd_extract(ns: argparse.Namespace) -> int:
     return exitcodes.REVIEW if review else exitcodes.OK
 
 
+def _logged(ns: argparse.Namespace, run):
+    """Run a conversion with what it is doing on the screen (unless --quiet) and in
+    --log FILE (ADR-102). A run that fails leaves its traceback in the file."""
+    from pubify import progress
+
+    if ns.quiet and not ns.log:
+        return run()
+    log = progress.Log(Path(ns.log) if ns.log else None, echo=None if ns.quiet else lambda s: print(s, file=sys.stderr, flush=True))
+    try:
+        with progress.listen(log):
+            code = run()
+    except Exception as exc:
+        log.echo = None  # the screen gets the error from whoever catches it
+        log.failed(exc)
+        raise
+    log.finish(f"exit code {code}")
+    return code
+
+
 def _cmd_convert(ns: argparse.Namespace) -> int:
     from pubify.convert import OverrideError, convert
     from pubify.publish.profile import ProfileError
@@ -115,11 +134,11 @@ def _cmd_convert(ns: argparse.Namespace) -> int:
         print("error: --out must not contain the input PDF", file=sys.stderr)
         return exitcodes.INPUT_FAILURE
     try:
-        code = convert(src, out, _parse_pages(ns.pages), writer=ns.writer, overrides=Path(ns.overrides) if ns.overrides else None,
+        code = _logged(ns, lambda: convert(src, out, _parse_pages(ns.pages), writer=ns.writer, overrides=Path(ns.overrides) if ns.overrides else None,
                        title=ns.title, epubcheck=not ns.no_epubcheck, cache_dir=Path(ns.cache_dir) if ns.cache_dir else None,
                        tables=ns.tables, golden_dirs=[Path(g) for g in ns.golden_dir] or None,
                        authors=ns.author or None, profile=ns.profile, tier=ns.tier, force=ns.force,
-                       tiers_file=Path(ns.tiers) if ns.tiers else None, ocr=ns.ocr)
+                       tiers_file=Path(ns.tiers) if ns.tiers else None, ocr=ns.ocr))
     except OverrideError as exc:
         print(f"error: overrides rejected: {exc}", file=sys.stderr)
         return exitcodes.INPUT_FAILURE
@@ -369,6 +388,9 @@ def _cmd_model_review(ns: argparse.Namespace) -> int:
     if sha256_file(pdf) != json.loads(content.read_text(encoding="utf-8"))["ir"]["document"]["source_sha256"]:
         print(f"error: {pdf.name} is not the source of {book.name} (hash differs)", file=sys.stderr)
         return exitcodes.INPUT_FAILURE
+    if ns.step == "run" and ns.all and ns.pages:
+        print("error: --all reviews every page; leave out --pages", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
     try:
         if ns.step == "run":
             # in place, as the app does it: the corrections join the book's own file, and
@@ -377,11 +399,20 @@ def _cmd_model_review(ns: argparse.Namespace) -> int:
             with busy.hold(book, "model review"):  # no correction is saved from the review page meanwhile
                 before = saved.read_bytes() if saved.is_file() else None
                 try:
-                    r = model.review_book(book, pdf, book.with_name(book.name + ".review"), pages=ns.pages, auto=ns.auto,
-                                          recheck=not ns.no_recheck, base=saved if before is not None else None,
-                                          cache=Path(ns.cache_dir) if ns.cache_dir else None,
-                                          progress=lambda phase, n: print(f"{phase}: {n} pages", file=sys.stderr, flush=True))
+                    if ns.all:  # every page, 60 at a time; a part that stops keeps the parts before it (ADR-103)
+                        r = model.review_whole(book, pdf, book.with_name(book.name + ".review"), recheck=not ns.no_recheck,
+                                               cache=Path(ns.cache_dir) if ns.cache_dir else None, restart=ns.restart,
+                                               progress=lambda phase, n, at: print(
+                                                   f"part {at['part']}/{at['parts']} ({at['done']}/{at['total']} pages done) {phase}: {n} pages",
+                                                   file=sys.stderr, flush=True))
+                    else:
+                        r = model.review_book(book, pdf, book.with_name(book.name + ".review"), pages=ns.pages, auto=ns.auto,
+                                              recheck=not ns.no_recheck, base=saved if before is not None else None,
+                                              cache=Path(ns.cache_dir) if ns.cache_dir else None,
+                                              progress=lambda phase, n: print(f"{phase}: {n} pages", file=sys.stderr, flush=True))
                 except BaseException:
+                    if ns.all:  # each part put back what was its own
+                        raise
                     if before is None:
                         saved.unlink(missing_ok=True)
                     else:
@@ -390,6 +421,9 @@ def _cmd_model_review(ns: argparse.Namespace) -> int:
             res = {"pages_counted_from_1": [p + 1 for p in r["pages"]], "accepted": len(r["accepted"]), "rejected": len(r["rejected"]),
                    "withdrawn": len(r["withdrawn"]), "unresolved": len(r["unresolved"]), "build": r["build"],
                    "report": str(book / "model-review.json"), **({"recheck_error": r["recheck_error"]} if r.get("recheck_error") else {})}
+            if r.get("whole"):
+                res["whole"] = {"pages_done": len(r["pages"]), **{k: v for k, v in r["whole"].items() if k != "source_sha256"}}
+                res["pages_counted_from_1"] = f"{len(r['pages'])} pages"
         elif ns.step == "bundle":
             res = model.bundle(book, pdf, Path(ns.out), ns.pages, ns.auto, not ns.no_hints)
             res["pages_counted_from_1"] = [p + 1 for p in res["pages"]]
@@ -460,6 +494,8 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--cache-dir", help="keep intermediate results here, so a second run is faster")
     pc.add_argument("--golden-dir", action="append", default=[], help="reference annotations to score against (development)")
     pc.add_argument("--strict", action="store_true", help=STRICT_HELP)
+    pc.add_argument("--quiet", action="store_true", help="do not print what the conversion is doing")
+    pc.add_argument("--log", metavar="FILE", help="also write what the conversion is doing, and the traceback of a failure, to this file")
     _tier_args(pc, single=True)
     pc.set_defaults(func=_cmd_convert)
 
@@ -513,6 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
     mr.add_argument("pdf", help="the PDF it was converted from (checked by hash)")
     mr.add_argument("--pages", type=_pages, help="these pages, counted from 1, at most 60 (default: the pages most worth a look)")
     mr.add_argument("--auto", type=int, default=12, help="how many pages to pick without --pages (default 12)")
+    mr.add_argument("--all", action="store_true", help="every page of the book, 60 at a time; goes on from where an earlier --all stopped")
+    mr.add_argument("--restart", action="store_true", help="with --all: review every page again, not only those left")
     mr.add_argument("--no-recheck", action="store_true", help="do not look at the corrected pages again")
     mr.add_argument("--cache-dir", help="the cache the book was converted with, so the rebuild reuses it")
     mb = msub.add_parser("bundle", help="write the review bundle (images and manifest.json) for some pages")

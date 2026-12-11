@@ -36,6 +36,7 @@ MAX_UPLOAD = 2 << 30  # 2 GiB
 MAX_BODY = 1 << 16
 _ID = r"([0-9a-f]{16})"
 _EPUB = re.compile(rf"^/api/books/{_ID}/epub$")
+_LOG = re.compile(rf"^/api/books/{_ID}/log$")
 _CONVERT = re.compile(rf"^/api/books/{_ID}/convert$")
 _REVIEW = re.compile(rf"^/api/books/{_ID}/review$")
 _MODEL_REVIEW = re.compile(rf"^/api/books/{_ID}/model-review$")
@@ -63,6 +64,9 @@ def clean_name(name: str) -> str:
     return stem + ".pdf"
 
 
+LOG_NAME = "convert.log"  # in the book's folder, beside out/ (which a conversion replaces as a whole)
+
+
 class Library:
     """The books on disk and the conversion queue."""
 
@@ -80,6 +84,7 @@ class Library:
         self.reviews: dict[str, str] = {}
         self.review_errors: dict[str, str] = {}  # id -> why the last model review stopped
         self.cancels: dict[str, threading.Event] = {}  # id -> set to stop the model review that runs
+        self.echo = None  # gets the lines of a conversion's log (``serve`` prints them)
         threading.Thread(target=self._worker, daemon=True).start()
 
     # ------------------------------------------------------------------ books
@@ -142,6 +147,7 @@ class Library:
             with self.lock:
                 job = dict(self.jobs.get(d.name) or {})
             book.update(job or self._result(d))
+            book["log"] = (d / LOG_NAME).is_file()
             if not job and d.name in self.review_errors:
                 book["model_review_error"] = self.review_errors[d.name]
             out.append(book)
@@ -172,11 +178,20 @@ class Library:
             unchecked = mr.get("recheck_error")  # the corrections are in the book without their second look
         except (OSError, ValueError):
             reviewed = unchecked = None
-        return {"state": "done", "model_review": reviewed, **({"model_review_unchecked": str(unchecked)} if unchecked else {}), "conformance": status["conformance"]["status"], "epub": epub.name if epub.is_file() else None,
+        from pubify.review.model import whole_state
+
+        return {"state": "done", "page_count": len(qa.get("pages") or []), "whole_review": whole_state(out), "model_review": reviewed, **({"model_review_unchecked": str(unchecked)} if unchecked else {}), "conformance": status["conformance"]["status"], "epub": epub.name if epub.is_file() else None,
                 "epub_size": epub.stat().st_size if epub.is_file() else 0,
                 "pages": [i + 1 for i in (qa.get("preservation") or {}).get("pages") or []],
                 "corrections": len(qa.get("overrides_applied") or []), "corrections_held": len(qa.get("overrides_held") or []),
                 "check_failed": status.get("exit_code") == 4}
+
+    def log(self, book_id: str) -> str:
+        """The log of the book's last conversion (ADR-102), also while it runs."""
+        try:
+            return (self._dir(book_id) / LOG_NAME).read_text(encoding="utf-8")
+        except OSError:
+            raise AppError("this book has no log yet") from None
 
     def epub(self, book_id: str) -> tuple[Path, str]:
         from pubify.convert import epub_path
@@ -207,18 +222,23 @@ class Library:
         self.queue.put(book_id)
         return job
 
-    def enqueue_model_review(self, book_id: str, pages: int = 12, page_list: str | None = None, recheck: bool = True) -> dict:
+    def enqueue_model_review(self, book_id: str, pages: int = 12, page_list: str | None = None, recheck: bool = True,
+                             whole: bool = False, restart: bool = False) -> dict:
         """Queue a model review of a converted book (ADR-084, ADR-089): the reviewer
         model, run through Claude Code on this computer, compares pages with the source
         and its corrections are applied to the book. The pages are ``pages`` ones picked
         here, or those of ``page_list`` ("33, 365-369", counted from 1). With ``recheck``
-        the corrected pages are looked at once more and a wrong correction is taken back."""
+        the corrected pages are looked at once more and a wrong correction is taken back.
+        ``whole`` reviews every page of the book, 60 at a time, going on from where an
+        earlier whole review stopped unless ``restart`` (ADR-103)."""
         from pubify import externals
         from pubify.review import model
 
         d = self._dir(book_id)
         chosen = None
-        if page_list is not None and str(page_list).strip():
+        if whole:
+            pass
+        elif page_list is not None and str(page_list).strip():
             try:
                 chosen = model.parse_pages(str(page_list))
             except model.ModelReviewError as exc:
@@ -234,7 +254,8 @@ class Library:
                 return self.jobs[book_id]
             if self._result(d)["state"] != "done":
                 raise AppError("convert the book first")
-            self.jobs[book_id] = {"state": "queued", "kind": "review", "options": {"pages": pages, "page_list": chosen, "recheck": recheck is not False}}
+            self.jobs[book_id] = {"state": "queued", "kind": "review", "options": {
+                "pages": pages, "page_list": chosen, "recheck": recheck is not False, "whole": bool(whole), "restart": bool(restart)}}
             job = self.jobs[book_id]
             self.review_errors.pop(book_id, None)
         self.queue.put(book_id)
@@ -268,6 +289,7 @@ class Library:
                 self.queue.task_done()
 
     def _run(self, book_id: str) -> None:
+        from pubify import progress
         from pubify.convert import convert
         from pubify.preflight import inspect_pdf
 
@@ -280,19 +302,29 @@ class Library:
                 self.cancels[book_id] = threading.Event()
         if job.get("kind") == "review":
             return self._run_model_review(book_id, job)
+        log = progress.Log(self.root / book_id / LOG_NAME, echo=self.echo, label=self._meta(self.root / book_id)["name"])
+
+        def heard(stage: str, done: int | None, total: int | None) -> None:
+            job.update(stage=stage, done=done, total=total)
+            log(stage, done, total)
+
         try:
             pdf = self.pdf(book_id)
             job["page_count"] = inspect_pdf(pdf, max_pages=1)["document"]["page_count"]
+            log.line(f"convert {pdf.name}: {job['page_count']} pages, options {json.dumps(job['options'], ensure_ascii=False)}")
             opts = job["options"]
             out = self.root / book_id / "out"
             # the corrections made in the review page stay with the book (ADR-076); one whose
             # block is no longer the same is set aside by the conversion (ADR-075)
             corrections = out.with_name(out.name + ".overrides.json")
-            convert(pdf, out, cache_dir=self.cache, tables=opts["tables"], overrides=corrections if corrections.is_file() else None,
-                    profile=None if opts["profile"] == "default" else opts["profile"], force=opts["force"], ocr=opts.get("ocr"), **self.convert_opts)
+            with progress.listen(heard):
+                code = convert(pdf, out, cache_dir=self.cache, tables=opts["tables"], overrides=corrections if corrections.is_file() else None,
+                               profile=None if opts["profile"] == "default" else opts["profile"], force=opts["force"], ocr=opts.get("ocr"), **self.convert_opts)
+            log.finish(f"exit code {code}")
             with self.lock:
                 self.jobs.pop(book_id, None)
         except Exception as exc:  # noqa: BLE001 - shown on the page; the app keeps serving
+            log.failed(exc)
             with self.lock:
                 self.jobs[book_id] = {"state": "failed", "message": f"{type(exc).__name__}: {exc}"}
 
@@ -312,11 +344,18 @@ class Library:
             shutil.rmtree(work, ignore_errors=True)
             opts = job["options"]
 
-            def progress(phase: str, pages: int) -> None:
-                job.update(phase=phase, page_count=pages)
+            def progress(phase: str, pages: int, at: dict | None = None) -> None:
+                job.update(phase=phase, page_count=pages, **({"whole": at} if at else {}))
 
             # held from before the corrections are read until they are written or put back:
             # the review page saves none meanwhile, so none is lost
+            if opts.get("whole"):
+                # part by part; a part that stops puts the corrections back itself, and the
+                # parts before it stay in the book (ADR-103)
+                with busy.hold(out, "model review"):
+                    model.review_whole(out, pdf, work, recheck=opts.get("recheck", True), cache=self.cache, progress=progress,
+                                       cancel=self.cancels[book_id], restart=opts.get("restart", False))
+                return
             with busy.hold(out, "model review"):
                 before = corrections.read_bytes() if corrections.is_file() else None
                 try:
@@ -406,6 +445,9 @@ def _handler(lib: Library, token: str, port_ref: list[int]):
                     return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
                 if path == "/api/state":
                     return self._json(200, lib.state())
+                m = _LOG.match(path)
+                if m:
+                    return self._send(200, lib.log(m.group(1)).encode("utf-8"), "text/plain; charset=utf-8")
                 m = _EPUB.match(path)
                 if m:
                     epub, name = lib.epub(m.group(1))
@@ -450,7 +492,8 @@ def _handler(lib: Library, token: str, port_ref: list[int]):
                 m = _MODEL_REVIEW.match(path)
                 if m:
                     return self._json(202, lib.enqueue_model_review(m.group(1), pages=payload.get("pages", 12), page_list=payload.get("page_list"),
-                                                                    recheck=payload.get("recheck") is not False))
+                                                                    recheck=payload.get("recheck") is not False,
+                                                                    whole=payload.get("whole") is True, restart=payload.get("restart") is True))
             except AppError as exc:
                 return self._json(400, {"error": str(exc)})
             return self._json(404, {"error": "not found"})
@@ -476,6 +519,7 @@ def serve(lib: Library, port: int = 0, open_browser: bool = True) -> None:
     server, _ = make_server(lib, port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"pubify app: {url}  (library {lib.root}; Ctrl+C to stop)", flush=True)
+    lib.echo = lambda line: print(line, flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

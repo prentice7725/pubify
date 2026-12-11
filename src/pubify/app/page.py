@@ -34,6 +34,15 @@ PAGE_HTML = r"""<!doctype html>
   .book .state.ok { color:var(--ok); } .book .state.bad { color:var(--bad); } .book .state.warn { color:var(--warn); }
   .book .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .book .detail { font-size:13px; color:var(--muted); }
+  dialog { border:1px solid #d5dae1; border-radius:10px; padding:20px 22px; max-width:520px; width:calc(100% - 48px); }
+  dialog::backdrop { background:rgba(20,24,32,.35); }
+  dialog h2 { margin:0 0 2px; font-size:17px; }
+  dialog [hidden] { display:none !important; } dialog .detail { font-size:13px; color:var(--muted); } dialog p.detail { margin:14px 0 4px; }
+  dialog .row { display:flex; gap:6px; align-items:center; margin-top:12px; font-size:14px; flex-wrap:wrap; }
+  dialog .sub { margin-left:24px; } dialog .row.sub { margin-top:6px; }
+  dialog #ai-count { width:64px; } dialog #ai-list { flex:1; min-width:140px; }
+  dialog .bad { color:var(--bad); min-height:18px; } dialog .actions { display:flex; gap:8px; justify-content:flex-end; margin-top:8px; }
+  .actions a.log { font-size:13px; color:var(--muted); align-self:center; }
   .bar { height:4px; background:#e6e9ee; border-radius:2px; overflow:hidden; }
   .bar div { height:100%; width:30%; background:var(--accent); animation:slide 1.4s infinite ease-in-out; }
   @keyframes slide { 0% { margin-left:-30%; } 100% { margin-left:100%; } }
@@ -61,6 +70,23 @@ PAGE_HTML = r"""<!doctype html>
   <div id="books"></div>
   <div id="empty" hidden>아직 변환한 책이 없습니다.</div>
 </main>
+<dialog id="ai">
+  <form method="dialog">
+    <h2>AI 검수</h2>
+    <div id="ai-name" class="detail"></div>
+    <label class="row"><input type="radio" name="ai-mode" value="auto" checked> <span>살펴볼 만한 쪽을 자동으로 고르기</span>
+      <input id="ai-count" type="number" min="4" max="60" value="12"> <span>쪽</span></label>
+    <label class="row"><input type="radio" name="ai-mode" value="list"> <span>쪽 번호로 정하기</span>
+      <input id="ai-list" type="text" placeholder="33, 365-369"></label>
+    <div class="detail sub">PDF 쪽 번호를 쉼표와 범위로 적습니다. 한 번에 60쪽까지입니다.</div>
+    <label class="row"><input type="radio" name="ai-mode" value="whole"> <span>책 전체</span> <span id="ai-whole" class="detail"></span></label>
+    <div class="detail sub">60쪽씩 끊어 차례로 봅니다. 한 묶음이 끝날 때마다 교정이 책에 들어가고, 멈추면 거기서부터 이어서 할 수 있습니다. 쪽 수에 비례해 오래 걸리고 Claude Code 사용량도 그만큼 듭니다.</div>
+    <label id="ai-restart-row" class="row sub" hidden><input id="ai-restart" type="checkbox"> <span>이미 본 쪽도 처음부터 다시 보기</span></label>
+    <p class="detail">고른 쪽의 원본 그림과 변환 화면이 이 PC의 Claude Code를 거쳐 Claude 모델로 전송됩니다. 모델이 찾은 구조 교정은 이 책에 바로 적용되고, 넣은 교정은 한 번 더 확인합니다. 12쪽에 몇 분에서 십여 분이 걸립니다.</p>
+    <div id="ai-error" class="detail bad"></div>
+    <div class="actions"><button value="cancel">취소</button><button id="ai-start" value="start" class="primary">검수 시작</button></div>
+  </form>
+</dialog>
 <script>
 const TOKEN = "__TOKEN__";
 let state = null, timer = null, now = Date.now() / 1000, shown = "";
@@ -82,7 +108,51 @@ function options() {
   const ocr = document.getElementById("ocr-opt").hidden ? "" : document.getElementById("ocr").value;
   return {profile: document.getElementById("profile").value, tables, ocr};
 }
-function bar() { const b = el("div", {class: "bar"}); b.append(el("div")); return b; }
+function bar(part) {
+  const b = el("div", {class: "bar"}), fill = el("div");
+  if (part !== undefined) { fill.style.animation = "none"; fill.style.width = Math.round(100 * Math.min(1, part)) + "%"; }
+  b.append(fill); return b;
+}
+const STAGES = {preflight: "PDF 살피는 중", native: "글자와 그림 읽는 중", tables: "표 읽는 중", structure: "문단과 구조 다듬는 중",
+  preserve: "원본과 대조하는 중", render: "책 화면 만드는 중", write: "EPUB 쓰는 중", epubcheck: "EPUB 표준 검사 중", roundtrip: "결과 확인 중"};
+const UNITS = {native: "쪽", tables: "쪽", render: "장"};
+function stageText(b) {
+  if (!b.stage) return "";
+  const unit = UNITS[b.stage] || "";
+  const count = b.total && b.done != null ? ` ${b.done}/${b.total}${unit}` : b.total ? ` ${b.total}${unit}` : "";
+  return `${STAGES[b.stage] || b.stage}${count} · `;
+}
+function askReview(b) {
+  // which pages the model reviews: some picked here, some named, or the whole book (ADR-103)
+  const d = document.getElementById("ai"), w = b.whole_review, total = b.page_count || 0;
+  const left = w && !w.complete ? w.total - w.done : total;
+  document.getElementById("ai-name").textContent = `${b.name}${total ? " · " + total + "쪽" : ""}`;
+  document.getElementById("ai-whole").textContent = w && !w.complete && w.done
+    ? `이어서: 남은 ${left}쪽, ${Math.ceil(left / 60)}묶음 (${w.done}/${w.total}쪽은 이미 봄)`
+    : total ? `${total}쪽, ${Math.ceil(total / 60)}묶음` : "";
+  document.getElementById("ai-restart-row").hidden = !(w && !w.complete && w.done);
+  document.getElementById("ai-restart").checked = false;
+  document.getElementById("ai-error").textContent = "";
+  for (const id of ["ai-count", "ai-list"]) document.getElementById(id).onfocus = () => {
+    d.querySelector(`input[value=${id === "ai-count" ? "auto" : "list"}]`).checked = true; };
+  return new Promise(resolve => {
+    const start = document.getElementById("ai-start");
+    start.onclick = ev => {
+      const mode = d.querySelector("input[name=ai-mode]:checked").value;
+      const count = +document.getElementById("ai-count").value, list = document.getElementById("ai-list").value.trim();
+      let body = null, bad = "";
+      if (mode === "auto") { if (Number.isInteger(count) && count >= 4 && count <= 60) body = {pages: count}; else bad = "쪽 수는 4에서 60 사이로 적어 주세요."; }
+      else if (mode === "list") { if (/^\s*\d+(\s*-\s*\d+)?(\s*,\s*\d+(\s*-\s*\d+)?)*\s*$/.test(list)) body = {page_list: list}; else bad = "쪽 번호는 33, 365-369 처럼 적어 주세요."; }
+      else body = {whole: true, restart: document.getElementById("ai-restart").checked};
+      if (!body) { ev.preventDefault(); document.getElementById("ai-error").textContent = bad; return; }
+      d.dataset.body = JSON.stringify(body);
+    };
+    d.onclose = () => resolve(d.returnValue === "start" ? JSON.parse(d.dataset.body) : null);
+    d.returnValue = "";
+    d.showModal();
+  });
+}
+function logLink(b) { const a = el("a", {href: `/api/books/${b.id}/log`, target: "_blank", rel: "noopener", class: "log"}, "로그"); return a; }
 function mb(n) { return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB"; }
 function clock(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 
@@ -153,12 +223,15 @@ function card(b) {
     const pages = b.page_count ? `${b.page_count}쪽 · ` : "";
     st.dataset.started = b.started || now;
     const phase = {bundle: "비교 화면 만드는 중", model: "모델이 원본과 대조하는 중", apply: "교정을 넣어 다시 만드는 중", recheck: "넣은 교정을 다시 확인하는 중"}[b.phase] || "준비 중";
-    st.dataset.prefix = b.kind === "review" ? `AI 검수 · ${phase} · ${pages}` : `변환 중 · ${pages}`;
+    const whole = b.whole ? `책 전체 ${b.whole.part}/${b.whole.parts}묶음(${b.whole.done}/${b.whole.total}쪽 완료) · ` : "";
+    st.dataset.prefix = b.kind === "review" ? `AI 검수 · ${whole}${phase} · ${pages}` : `변환 중 · ${stageText(b)}${b.stage ? "" : pages}`;
     if (b.cancelling) st.dataset.prefix = "AI 검수 · 멈추는 중 · ";
     st.textContent = st.dataset.prefix + clock(now - st.dataset.started);
-    c.append(bar());
+    c.append(b.kind !== "review" && b.total && b.done != null ? bar(b.done / b.total) : bar());
     if (b.kind === "review" && !b.cancelling) {
-      actions.append(stop("검수 취소", b.phase === "recheck" || b.phase === "apply"
+      actions.append(stop("검수 취소", b.options && b.options.whole
+        ? "책 전체 검수를 멈출까요? 끝난 묶음의 교정은 책에 남고, 나중에 이어서 할 수 있습니다."
+        : b.phase === "recheck" || b.phase === "apply"
         ? "교정은 이미 책에 들어가 있습니다. 취소하면 넣은 교정을 다시 확인하는 단계만 건너뜁니다. 취소할까요?"
         : "AI 검수를 취소할까요? 책은 검수 전 그대로 남습니다."));
     }
@@ -174,9 +247,8 @@ function card(b) {
     if (claude && claude.found) {
       const ai = el("button", {}, "AI 검수");
       ai.onclick = async () => {
-        const asked = prompt("AI 검수할 쪽을 정하세요.\n\n· 숫자 하나(4~60): 그만큼의 쪽을 자동으로 고릅니다.\n· 쪽 번호: 33, 365-369 처럼 쉼표와 범위로 적습니다(PDF 쪽 번호, 60쪽까지).\n\n고른 쪽의 원본 그림과 변환 화면이 이 PC의 Claude Code를 거쳐 Claude 모델로 전송됩니다. 모델이 찾은 구조 교정은 이 책에 바로 적용되고, 넣은 교정은 한 번 더 확인합니다. 12쪽에 몇 분에서 십여 분이 걸립니다.", "12");
-        if (asked === null) return;
-        const body = /^\s*\d+\s*$/.test(asked) && +asked >= 4 && +asked <= 60 ? {pages: +asked} : {page_list: asked};
+        const body = await askReview(b);
+        if (body === null) return;
         ai.disabled = true;
         try { await post(`/api/books/${b.id}/model-review`, body); } catch (e) { notice(e.message); }
         refresh();
@@ -187,6 +259,12 @@ function card(b) {
       const m = b.model_review;
       const rest = m.unresolved ? ` · 고치지 못한 문제 ${m.unresolved}건 (나란히 보기에서 확인)` : "";
       c.append(el("div", {class: "detail"}, `AI 검수: ${m.pages ? m.pages + "쪽을 보고 " : ""}교정 ${m.accepted}건 적용${m.rejected ? ` · ${m.rejected}건 거절` : ""}${m.withdrawn ? ` · 다시 확인해 ${m.withdrawn}건 되돌림` : ""}${rest}`));
+    }
+    if (b.whole_review) {
+      const w = b.whole_review;
+      const why = w.stopped === "cancelled" ? "취소함" : w.stopped ? `멈춤: ${w.stopped}` : "끝내지 못함";
+      c.append(el("div", {class: "detail"}, w.complete ? `책 전체 검수를 마쳤습니다 (${w.total}쪽).`
+        : `책 전체 검수: ${w.done}/${w.total}쪽까지 봄 · ${why} · 'AI 검수'에서 이어서 할 수 있습니다.`));
     }
     if (b.model_review_unchecked) c.append(el("div", {class: "detail"}, b.model_review_unchecked.includes("cancelled")
       ? "넣은 교정을 다시 확인하는 단계는 취소되어 건너뛰었습니다." : `넣은 교정을 다시 확인하지 못했습니다: ${b.model_review_unchecked}`));
@@ -212,6 +290,7 @@ function card(b) {
     st.textContent = "변환 전";
     actions.append(again("변환"));
   }
+  if (b.log && b.kind !== "review") actions.append(logLink(b));
   if (actions.childElementCount) c.append(actions);
   return c;
 }

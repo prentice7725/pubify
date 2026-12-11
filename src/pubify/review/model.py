@@ -763,6 +763,98 @@ def review_book(book: Path, pdf: Path, work: Path, pages: list[int] | None = Non
     return report
 
 
+def whole_file(book: Path) -> Path:
+    """Where a review of the whole book keeps what it has done: beside the book's folder,
+    which a rebuild replaces as a whole."""
+    return book.with_name(book.name + ".whole-review.json")
+
+
+def whole_state(book: Path) -> dict | None:
+    """How far a review of the whole book is: ``{"total", "done", "complete", "stopped"}``,
+    or None when none was started (or its file cannot be read)."""
+    try:
+        r = json.loads(whole_file(book).read_text(encoding="utf-8"))
+        w = r["whole"]
+        return {"total": int(w["total"]), "done": len(r["pages"]), "complete": bool(w.get("complete")), "stopped": w.get("stopped")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def review_whole(book: Path, pdf: Path, work: Path, recheck: bool = True, cache: Path | None = None, progress=None, run=None,
+                 cancel=None, restart: bool = False) -> dict:
+    """Review every page of a converted book, ``MAX_PAGES`` at a time (ADR-103). Each
+    part is a ``review_book`` of its own: its corrections are in the book before the
+    next part starts. A part that is cancelled or fails stops the review there; the
+    book and its corrections file are as the last finished part left them, and the next
+    call goes on with the pages not yet reviewed (``restart`` reviews them all again;
+    so does a finished review, or one of another source PDF).
+
+    ``progress(phase, pages, at)`` is told as in ``review_book``, with ``at`` =
+    ``{"part", "parts", "done", "total"}``. Returns the report of all parts so far
+    (also ``model-review.json``): the lists of the parts joined, and ``whole`` =
+    ``{"total", "complete", "stopped"}`` (``stopped``: "cancelled" or why it failed).
+    The caller holds the book (``busy.hold``) for the whole call."""
+    progress = progress or (lambda phase, n, at: None)
+    ir, _ = _load(book)
+    every = sorted(p["page_index"] for p in ir["pages"])
+    sha = ir["document"]["source_sha256"]
+    saved, state = book.with_name(book.name + ".overrides.json"), whole_file(book)
+    report = None
+    if not restart:
+        try:
+            prev = json.loads(state.read_text(encoding="utf-8"))
+            if prev["whole"]["source_sha256"] == sha and not prev["whole"].get("complete"):
+                report = prev
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    if report is None:
+        report = {"accepted": [], "rejected": [], "unresolved": [], "withdrawn": [], "pages": [], "rechecked": [], "build": None}
+    report["whole"] = {"source_sha256": sha, "total": len(every), "complete": False}
+    report.pop("recheck_error", None)
+
+    def save() -> None:
+        text = json.dumps(report, ensure_ascii=False, indent=1)
+        state.write_text(text, encoding="utf-8")
+        (book / "model-review.json").write_text(text, encoding="utf-8")
+
+    seen = set(report["pages"])
+    left = [p for p in every if p not in seen]
+    parts = [left[k:k + MAX_PAGES] for k in range(0, len(left), MAX_PAGES)]
+    for n, part in enumerate(parts, 1):
+        at = {"part": n, "parts": len(parts), "done": len(report["pages"]), "total": len(every)}
+        before = saved.read_bytes() if saved.is_file() else None
+        try:
+            if cancel is not None and cancel.is_set():
+                raise ReviewCancelled("the review was cancelled")
+            r = review_book(book, pdf, work / f"part-{n}", pages=part, recheck=recheck, base=saved if before is not None else None,
+                            cache=cache, progress=lambda phase, k: progress(phase, k, at), run=run, cancel=cancel)
+        except BaseException as exc:
+            # this part changed nothing that stays: the corrections file is put back
+            if before is None:
+                saved.unlink(missing_ok=True)
+            else:
+                saved.write_bytes(before)
+            if not isinstance(exc, (ModelReviewError, OverrideError)):
+                raise
+            report["whole"]["stopped"] = "cancelled" if isinstance(exc, ReviewCancelled) else str(exc)
+            save()
+            return report
+        for key in ("accepted", "rejected", "unresolved", "withdrawn", "rechecked"):
+            report[key] += r.get(key, [])
+        report["pages"] = sorted(set(report["pages"]) | set(part))
+        report["build"] = r.get("build")
+        if r.get("recheck_error"):
+            report["recheck_error"] = r["recheck_error"]
+            if cancel is not None and cancel.is_set():  # cancelled during the second look of this part
+                report["whole"]["stopped"] = "cancelled"
+                save()
+                return report
+        save()
+    report["whole"]["complete"] = True
+    save()
+    return report
+
+
 # ----------------------------------------------------------------------------- side by side
 
 

@@ -37,7 +37,7 @@ import pypdfium2 as pdfium
 
 from pubify import __version__, exitcodes, schemas
 from pubify.cache import StageCache, code_version
-from pubify import cleanup, externals, figures, frontmatter, notes, regions, scripts, tiers, xrefs
+from pubify import cleanup, externals, figures, frontmatter, notes, progress, regions, scripts, tiers, xrefs
 from pubify.engines import hybrid
 from pubify.engines import ocr as ocr_engine
 from pubify.engines import native as native_engine
@@ -623,6 +623,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
              "tiers_file": str(Path(tiers_file).resolve()) if tiers_file else None, "ocr": ocr}
     timings: dict[str, float] = {}
     t0 = time.monotonic()
+    progress.report("preflight")
     sha_before = sha256_file(pdf)
     pre = inspect_pdf(pdf)
     timings["preflight"] = round(time.monotonic() - t0, 2)
@@ -635,7 +636,9 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
 
     t = time.monotonic()
     ocr_missing = bool(ocr) and not ocr_engine.available()
+    progress.report("native", 0, len(pages))
     result = _native_ir(pdf, sha_before, pages, cache, None if ocr_missing else ocr)
+    progress.report("native", len(pages), len(pages))
     timings["native"] = round(time.monotonic() - t, 2)
     ir, issues = result["ir"], list(result["issues"])
     ocr_rec = None
@@ -666,6 +669,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
             cand = hybrid.candidates(pdf, ir, frontmatter.toc_pages(ir, pdf, pre["document"]["outline"]["items"]))
             hybrid_stats["candidate_pages"] = cand
             if cand:
+                progress.report("tables", None, len(cand))
                 doc, rec = hybrid.run_docling(pdf, sha_before, cand, cache)
                 hybrid_stats["docling"] = {k: rec.get(k) for k in ("cached", "returncode", "elapsed_seconds", "peak_rss_mb", "timed_out", "network_suspected")}
                 if doc is None:
@@ -688,6 +692,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
 
     char_map = sidecar_metadata(pdf).get("char_map") or {}
     mapped_chars = cleanup.apply_char_map(ir, char_map) if char_map else 0
+    progress.report("structure")
     t = time.monotonic()
     diagrams = figures.assemble(ir, pdf)  # scattered diagrams become one figure (ADR-030)
     timings["figures"] = round(time.monotonic() - t, 2)
@@ -736,6 +741,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     qa_base = {"coverage": _coverage(pre, ir, issues, pages), "front_matter": front, "cleanup": cleanup_stats, "tables_hybrid": hybrid_stats,
                "overrides_applied": ledger, "tier": tier_rec, "build": build, "overrides_held": held, "ocr": ocr_rec}
     t = time.monotonic()
+    progress.report("preserve")
     qa_base["preservation"] = preservation.check(ir, pdf)  # review hints: what the PDF shows and the book does not (ADR-029)
     timings["preserve"] = round(time.monotonic() - t, 2)
     cfg = dict(pages=pages, writer=writer, tables=tables, overrides=str(overrides) if overrides else None, golden=[str(g) for g in golden_dirs or []],
@@ -760,7 +766,9 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         review_blocks: list[str] = []
         try:
             levels = heading_levels(ir)
-            for n, ch in enumerate(documents(ir)):
+            chapters = list(documents(ir))
+            for n, ch in enumerate(chapters):
+                progress.report("render", n, len(chapters))
                 name = "front.xhtml" if ch["id"] == "sec-front" else f"ch{n:03d}.xhtml"
                 blocks = [by_id[i] for i in ch["block_ids"] if i in by_id]
                 r = render(ir, pdf, blocks=blocks, emitted_pages=emitted, cropper=cropper, heading_levels=levels, lang=lang)
@@ -770,11 +778,13 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
                     docs_of_block.setdefault(element_id, name)
         finally:
             cropper.close()
+        progress.report("render", len(docs), len(docs))
         _resolve_page_links(docs)
         _resolve_note_links(docs)
         timings["render"] = round(time.monotonic() - t, 2)
 
         t = time.monotonic()
+        progress.report("write")
         epub = staging / epub_name(pdf)
         if writer == "pandoc":
             res = write_pandoc(epub, docs, title, lang, pandoc, css=style_profile.css(prof))
@@ -791,8 +801,11 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         if failed_pages and execution == "COMPLETE":
             execution = "PARTIAL"
         t = time.monotonic()
+        if epubcheck and epub.exists():
+            progress.report("epubcheck")
         ec = run_epubcheck(epub) if (epubcheck and epub.exists()) else {"status": "NOT_RUN", "errors": 0, "warnings": 0, "fatal": 0, "messages": [], "reason": "disabled" if not epubcheck else "no EPUB"}
         timings["epubcheck"] = round(time.monotonic() - t, 2)
+        progress.report("roundtrip")
         rt = roundtrip(ir, epub) if epub.exists() else {"status": "FAIL", "issues": []}
         issues += rt.get("issues", [])
         fid = golden_fidelity(ir, load_golden(golden_dirs, sha_before)) if golden_dirs else {"status": "NOT_EVALUATED"}

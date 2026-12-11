@@ -70,6 +70,8 @@ pubify reader-check book.techbook                     # what does not fit a phon
 
 `pubify reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
 
+While it converts, `pubify convert` prints the stage it is in and the pages done (`--quiet` turns that off, `--log FILE` also writes it to a file); in `pubify app` the card of a book shows the same, and its "로그" link opens the log of the last conversion.
+
 `pubify --help` and `pubify <command> --help` list every option: page ranges, style profiles (`--profile compact`), reviewer corrections (`--overrides`), title and author.
 
 ### Model review with Claude Code
@@ -81,6 +83,7 @@ In `pubify app` a converted book has an "AI 검수" button; a review that runs c
 ```sh
 pubify model-review run book.techbook book.pdf                 # 12 pages picked for you
 pubify model-review run book.techbook book.pdf --pages 33,365-369
+pubify model-review run book.techbook book.pdf --all             # every page, 60 at a time; run it again to go on where it stopped
 ```
 
 It needs [Claude Code](https://claude.com/claude-code) installed and signed in on this computer (`pubify doctor` shows whether it was found) and, for the phone screenshots, a Python with Playwright and Chromium named by `TECHBOOK_PLAYWRIGHT_PY`. The pictures of the reviewed pages go to the Claude model through your Claude Code; nothing else leaves your computer. Up to 60 pages go into one review, 15 to each run of the model.

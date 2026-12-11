@@ -40,7 +40,10 @@ def _blocks(pdf: str, cache_dir: str | None, tables: str) -> tuple[str, list | s
 
 
 def snap(out: Path, pdfs: list[str], cache_dir: str | None, jobs: int, tables: str) -> int:
-    with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(pdfs)))) as pool:
+    # the books already take the processors: each worker reads its pages itself (ADR-107)
+    from pubify.convert import _batch_worker
+
+    with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(pdfs))), initializer=_batch_worker) as pool:
         results = dict(pool.map(_blocks, pdfs, [cache_dir] * len(pdfs), [tables] * len(pdfs)))
     failed = {k: v for k, v in results.items() if isinstance(v, str)}
     for name, why in failed.items():

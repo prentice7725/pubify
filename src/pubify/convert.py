@@ -244,6 +244,71 @@ def apply_reparse(ir: dict, overrides: dict, pdf: Path, sha: str, cache: "StageC
 # ----------------------------------------------------------------------------- stages
 
 
+PAGES_PER_TASK = 12   # pages a worker reads at a time
+PARALLEL_FROM = 48    # pages still to read before worker processes pay for their start
+WORTH_WORKERS = 6.0   # seconds the rest would take here, before workers are started
+PAGE_JOBS_ENV = "TECHBOOK_PAGE_JOBS"
+
+
+def page_jobs() -> int:
+    """Worker processes for reading pages (ADR-107): ``TECHBOOK_PAGE_JOBS``, else one less
+    than the processors, at most 8."""
+    asked = os.environ.get(PAGE_JOBS_ENV, "")
+    if asked.isdigit() and int(asked) >= 1:
+        return int(asked)
+    return max(1, min(8, (os.cpu_count() or 2) - 1))
+
+
+def _read_part(pdf: str, part: list[int], body: float | None) -> dict:
+    return native_engine.extract(pdf, part, body_hint=body)
+
+
+def _read_pages(pdf: Path, pages: list[int], body: float | None, ocr_lang: str | None):
+    """Yield (pages, extraction result) until every page is read. Pages are read
+    independently of each other, so a long book is read by several processes, a dozen
+    pages at a time (ADR-107); the text and the kinds are the same as reading them in
+    order. A short or quick job, pages read by OCR (its models are loaded once), and a
+    machine where the workers cannot start are read here, in this process."""
+    jobs = min(page_jobs(), len(pages) // PAGES_PER_TASK)
+    if ocr_lang or len(pages) < PARALLEL_FROM or jobs < 2:
+        yield pages, native_engine.extract(pdf, pages, body_hint=body, ocr_lang=ocr_lang)
+        return
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures.process import BrokenProcessPool
+
+    # The first dozen pages are read here and timed: a book whose pages take no time
+    # (one picture a page) is done sooner than the workers would start.
+    first, pages = pages[:PAGES_PER_TASK], pages[PAGES_PER_TASK:]
+    t = time.monotonic()
+    yield first, native_engine.extract(pdf, first, body_hint=body)
+    if (time.monotonic() - t) / len(first) * len(pages) < WORTH_WORKERS:
+        yield pages, native_engine.extract(pdf, pages, body_hint=body)
+        return
+    parts = [pages[k:k + PAGES_PER_TASK] for k in range(0, len(pages), PAGES_PER_TASK)]
+    left = {tuple(part) for part in parts}
+    done = len(first)
+    total = done + len(pages)
+    pool = None
+    try:
+        pool = ProcessPoolExecutor(max_workers=jobs, initializer=_ignore_interrupts)
+        futures = {pool.submit(_read_part, str(pdf), part, body): part for part in parts}
+        for fut in as_completed(futures):
+            part = futures[fut]
+            res = fut.result()
+            left.discard(tuple(part))
+            done += len(part)
+            progress.report("native", done, total)
+            yield part, res
+    except (BrokenProcessPool, OSError):
+        pass  # the workers could not run: what is left is read below
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+    rest = [p for part in parts if tuple(part) in left for p in part]
+    if rest:
+        yield rest, native_engine.extract(pdf, rest, body_hint=body, ocr_lang=ocr_lang)
+
+
 def _native_ir(pdf: Path, sha: str, pages: list[int], cache: StageCache, ocr_lang: str | None = None) -> dict:
     """Native extraction with a per-page cache (key: source hash, page, native code version;
     with OCR also its language and the reader's version)."""
@@ -253,18 +318,19 @@ def _native_ir(pdf: Path, sha: str, pages: list[int], cache: StageCache, ocr_lan
     cached = {p: cache.get("native", k) for p, k in keys.items()}
     missing = [p for p, v in cached.items() if v is None]
     if missing:
-        res = native_engine.extract(pdf, missing, body_hint=body, ocr_lang=ocr_lang)
-        for p in missing:
-            entry = {"page": next(g for g in res["ir"]["pages"] if g["page_index"] == p),
-                     "blocks": [b for b in res["ir"]["blocks"] if b["source_spans"][0]["page_index"] == p],
-                     "issues": [i for i in res["issues"] if i.get("page_index") == p],
-                     "note_marks": [mk for mk in res["note_marks"] if mk["page_index"] == p],
-                     "script_marks": [mk for mk in res["script_marks"] if mk["page_index"] == p],
-                     "ocr": next((o for o in res["ocr_pages"] if o["page_index"] == p), None)}
-            cached[p] = entry
-            if p not in res.get("failed_pages", ()):  # a page that failed is read again by the next run
-                cache.put("native", keys[p], entry)
-        doc = res["ir"]["document"]
+        doc = None
+        for part, res in _read_pages(pdf, missing, body, ocr_lang):
+            for p in part:
+                entry = {"page": next(g for g in res["ir"]["pages"] if g["page_index"] == p),
+                         "blocks": [b for b in res["ir"]["blocks"] if b["source_spans"][0]["page_index"] == p],
+                         "issues": [i for i in res["issues"] if i.get("page_index") == p],
+                         "note_marks": [mk for mk in res["note_marks"] if mk["page_index"] == p],
+                         "script_marks": [mk for mk in res["script_marks"] if mk["page_index"] == p],
+                         "ocr": next((o for o in res["ocr_pages"] if o["page_index"] == p), None)}
+                cached[p] = entry
+                if p not in res.get("failed_pages", ()):  # a page that failed is read again by the next run
+                    cache.put("native", keys[p], entry)
+            doc = doc or res["ir"]["document"]
     else:
         pdfdoc = pdfium.PdfDocument(str(pdf))
         doc = {"source_sha256": sha, "source_page_count": len(pdfdoc), "title": None, "authors": [], "languages": []}
@@ -671,7 +737,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
             if cand:
                 progress.report("tables", None, len(cand))
                 doc, rec = hybrid.run_docling(pdf, sha_before, cand, cache)
-                hybrid_stats["docling"] = {k: rec.get(k) for k in ("cached", "returncode", "elapsed_seconds", "peak_rss_mb", "timed_out", "network_suspected")}
+                hybrid_stats["docling"] = {k: rec.get(k) for k in ("cached", "device", "device_asked", "returncode", "elapsed_seconds", "peak_rss_mb", "timed_out", "network_suspected") if k in rec}
                 if doc is None:
                     issues.append({"severity": "major", "rule": "table.hybrid_failed", "message": (rec.get("stderr_tail") or "")[-300:] or "docling failed",
                                    "block_id": None, "page_index": None, "bbox": None})
@@ -800,16 +866,40 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         failed_pages = sorted({i["page_index"] for i in issues if i["rule"] == "page.extraction_error"})
         if failed_pages and execution == "COMPLETE":
             execution = "PARTIAL"
+        # EPUBCheck is another program and takes seconds. While it runs, this process does
+        # what does not wait for its verdict: the round trip and the review page, whose
+        # crops of the source take as long (ADR-107).
         t = time.monotonic()
+        checking = None
         if epubcheck and epub.exists():
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _conformance() -> dict:
+                found = run_epubcheck(epub)
+                timings["epubcheck"] = round(time.monotonic() - t, 2)
+                return found
+
             progress.report("epubcheck")
-        ec = run_epubcheck(epub) if (epubcheck and epub.exists()) else {"status": "NOT_RUN", "errors": 0, "warnings": 0, "fatal": 0, "messages": [], "reason": "disabled" if not epubcheck else "no EPUB"}
-        timings["epubcheck"] = round(time.monotonic() - t, 2)
-        progress.report("roundtrip")
-        rt = roundtrip(ir, epub) if epub.exists() else {"status": "FAIL", "issues": []}
-        issues += rt.get("issues", [])
-        fid = golden_fidelity(ir, load_golden(golden_dirs, sha_before)) if golden_dirs else {"status": "NOT_EVALUATED"}
-        review_ids = sorted(set(review_blocks) | {b["id"] for b in ir["blocks"] if b["qa"]["status"] in ("REVIEW_REQUIRED", "FAIL")})
+            checker = ThreadPoolExecutor(max_workers=1)
+            checking = checker.submit(_conformance)
+        else:
+            timings["epubcheck"] = 0.0
+            ec = {"status": "NOT_RUN", "errors": 0, "warnings": 0, "fatal": 0, "messages": [], "reason": "disabled" if not epubcheck else "no EPUB"}
+            progress.report("roundtrip")
+        try:
+            rt = roundtrip(ir, epub) if epub.exists() else {"status": "FAIL", "issues": []}
+            issues += rt.get("issues", [])
+            fid = golden_fidelity(ir, load_golden(golden_dirs, sha_before)) if golden_dirs else {"status": "NOT_EVALUATED"}
+            review_ids = sorted(set(review_blocks) | {b["id"] for b in ir["blocks"] if b["qa"]["status"] in ("REVIEW_REQUIRED", "FAIL")})
+            review_html = _review_page(ir, review_ids, pdf)
+            timings["review_page"] = round(time.monotonic() - t, 2)
+        finally:
+            if checking is not None:
+                try:
+                    ec = checking.result()
+                finally:
+                    checker.shutdown(wait=True)
+                progress.report("roundtrip")
 
         structural_fail = ec["status"] == "FAIL" or rt["status"] == "FAIL"
         code = (exitcodes.INPUT_FAILURE if execution == "FAILED" else exitcodes.VERIFY_FAILURE if (structural_fail or fid["status"] == "FAIL")
@@ -866,7 +956,7 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         (staging / "qa-report.json").write_text(json.dumps(qa, ensure_ascii=False, indent=1), encoding="utf-8")
         (staging / "run-status.json").write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
         (staging / "review").mkdir()
-        (staging / "review" / "index.html").write_text(_review_page(ir, review_ids, pdf), encoding="utf-8")
+        (staging / "review" / "index.html").write_text(review_html, encoding="utf-8")
         for name in KEPT_FILES:  # records of the book that a conversion does not write
             if (out_dir / name).is_file() and not (staging / name).exists():
                 shutil.copy2(out_dir / name, staging / name)
@@ -1068,7 +1158,7 @@ def _run_parallel(pdfs: list[Path], out_root: Path, resume: bool, opts: dict, st
     takes it. On Ctrl+C the workers are killed with their engine processes."""
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
-    pool = ProcessPoolExecutor(max_workers=workers, initializer=_ignore_interrupts)
+    pool = ProcessPoolExecutor(max_workers=workers, initializer=_batch_worker)
     try:
         queue = list(enumerate(pdfs))
         running: dict = {}
@@ -1092,6 +1182,13 @@ def _run_parallel(pdfs: list[Path], out_root: Path, resume: bool, opts: dict, st
             pool.shutdown(wait=True, cancel_futures=True)
         raise
     pool.shutdown(wait=True)
+
+
+def _batch_worker() -> None:
+    """A worker that converts whole books reads their pages itself: the books already
+    take the processors."""
+    os.environ[PAGE_JOBS_ENV] = "1"
+    _ignore_interrupts()
 
 
 def _ignore_interrupts() -> None:

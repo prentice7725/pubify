@@ -68,6 +68,17 @@ def docling() -> Path | None:
             or _on_path("docling"))
 
 
+DOCLING_DEVICES = ("auto", "cpu", "cuda", "mps", "xpu")
+
+
+def docling_device() -> str:
+    """Where Docling runs its models (ADR-108): ``TECHBOOK_DOCLING_DEVICE`` or
+    ``docling_device`` in the config, else ``auto``: the graphics card when the Docling
+    environment has a PyTorch built for it, the processor otherwise."""
+    value = (os.environ.get("TECHBOOK_DOCLING_DEVICE") or config().get("docling_device") or "auto").strip().lower()
+    return value if value in DOCLING_DEVICES else "auto"
+
+
 def epubcheck_jar() -> Path | None:
     return _setting("TECHBOOK_EPUBCHECK_JAR", "epubcheck_jar") or _in_engines("epubcheck-*/epubcheck.jar")
 

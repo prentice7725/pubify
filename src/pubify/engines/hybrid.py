@@ -16,6 +16,7 @@ REVIEW_REQUIRED and keeps its original crop (D3).
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 import tempfile
@@ -34,6 +35,8 @@ DOCLING_EXE = externals.docling()  # None when Docling is not installed: tables 
 DOCLING_MODELS = externals.docling_models()
 DOCLING_VERSION = "docling 2.115.0"
 RULES_VERSION = "table-hybrid-v1"
+THREADS = 8      # for Docling's models, at most the processors
+PAGE_BATCH = 8   # pages Docling takes at a time
 CODE_FRAME = 14.0  # points between a listing and the rule that frames it
 _CAPTION = re.compile(r"^\s*(\[?표\s*[0-9]+[-.][0-9]+|表\s*[0-9]+[.\-][0-9]+|Table\s+[0-9]+)")
 
@@ -99,12 +102,28 @@ def run_docling(pdf_path: Path, source_sha: str, pages: list[int], cache: StageC
         new.save(str(subset))
         new.close()
         src.close()
-        env = build_env([DOCLING_EXE.parent], {"DOCLING_ARTIFACTS_PATH": str(DOCLING_MODELS), "OMP_NUM_THREADS": "8"})
-        cmd = [str(DOCLING_EXE), "convert", str(subset), "--to", "json", "--image-export-mode", "placeholder", "--tables", "--table-mode", "accurate",
-               "--device", "cpu", "--no-ocr", "--artifacts-path", str(DOCLING_MODELS), "--output", str(work / "out")]
-        res = run(cmd, work, env, timeout)
-        js = list((work / "out").glob("*.json")) if (work / "out").exists() else []
-        record = {"cached": False, **{k: v for k, v in res.to_dict().items() if k not in ("stdout_tail",)}}
+        # Docling's own default is 4 threads and 4 pages a batch whatever the machine has:
+        # with 8 and 8 the same tables come out sooner (ADR-108).
+        threads = str(max(1, min(THREADS, os.cpu_count() or 1)))
+        device = externals.docling_device()
+        env = build_env([DOCLING_EXE.parent], {"DOCLING_ARTIFACTS_PATH": str(DOCLING_MODELS), "OMP_NUM_THREADS": threads})
+
+        def attempt(on: str):
+            out = work / f"out-{on}"
+            cmd = [str(DOCLING_EXE), "convert", str(subset), "--to", "json", "--image-export-mode", "placeholder", "--tables", "--table-mode", "accurate",
+                   "--device", on, "--num-threads", threads, "--page-batch-size", str(PAGE_BATCH),
+                   "--no-ocr", "--artifacts-path", str(DOCLING_MODELS), "--output", str(out)]
+            res = run(cmd, work, env, timeout)
+            return res, (list(out.glob("*.json")) if out.exists() else [])
+
+        res, js = attempt(device)
+        fell_back = False
+        if (res.returncode != 0 or not js) and device != "cpu":
+            # the graphics card may be busy or out of memory: the processor reads the same tables
+            res, js = attempt("cpu")
+            fell_back = True
+        record = {"cached": False, "device": "cpu" if fell_back else device, **({"device_asked": device} if fell_back else {}),
+                  **{k: v for k, v in res.to_dict().items() if k not in ("stdout_tail",)}}
         if res.returncode != 0 or not js:
             return None, record
         doc = json.loads(js[0].read_text(encoding="utf-8"))

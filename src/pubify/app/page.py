@@ -26,6 +26,7 @@ PAGE_HTML = r"""<!doctype html>
   button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:5px 12px; cursor:pointer; }
   button.primary, a.primary { background:var(--accent); border:1px solid var(--accent); color:#fff; border-radius:6px; padding:5px 12px; text-decoration:none; }
   button:disabled { opacity:.5; cursor:default; }
+  a.button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:5px 12px; color:inherit; text-decoration:none; }
   #notice { color:var(--warn); font-size:13px; }
   .book { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:6px; }
   .book .top { display:flex; gap:10px; align-items:baseline; justify-content:space-between; flex-wrap:wrap; }
@@ -240,6 +241,7 @@ function card(b) {
     st.textContent = b.check_failed ? "변환됨 · 검사 실패가 있습니다" : `변환됨 · ${verdict[0]}`;
     st.className = "state " + (b.check_failed ? "bad" : verdict[1]);
     if (b.epub) actions.append(el("a", {class: "primary", href: `/api/books/${b.id}/epub`}, `EPUB 받기 (${mb(b.epub_size)})`));
+    if (b.epub) actions.append(el("a", {class: "button", href: `/read/${b.id}`, target: "_blank", rel: "noopener"}, "휴대폰 화면으로 보기"));
     const review = el("button", {}, "원본과 나란히 보기");
     review.onclick = async () => { try { const r = await post(`/api/books/${b.id}/review`); window.open(r.url, "_blank"); } catch (e) { notice(e.message); } };
     actions.append(review, again("다시 변환"));

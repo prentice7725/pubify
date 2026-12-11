@@ -370,7 +370,7 @@ def _cmd_doctor(ns: argparse.Namespace) -> int:
 def _cmd_app(ns: argparse.Namespace) -> int:
     from pubify.app.server import Library, default_library, serve
 
-    serve(Library(Path(ns.library) if ns.library else default_library()), port=ns.port, open_browser=not ns.no_browser)
+    serve(Library(Path(ns.library) if ns.library else default_library(), workers=ns.jobs), port=ns.port, open_browser=not ns.no_browser)
     return exitcodes.OK
 
 
@@ -476,6 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--library", help="folder for the PDFs and their conversions (default: TechBook in your home folder)")
     pa.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: a free one)")
     pa.add_argument("--no-browser", action="store_true", help="do not open the browser")
+    pa.add_argument("--jobs", type=int, default=2, help="books converted at the same time, each in a process of its own (default 2; 1 converts in the app's own process)")
     pa.set_defaults(func=_cmd_app)
 
     pc = sub.add_parser("convert", help="convert one PDF to EPUB", description="Convert one PDF to EPUB 3. "

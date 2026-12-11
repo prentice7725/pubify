@@ -149,5 +149,6 @@ li.toc-entry.lv2 { padding-left: 2.4em; }
 li.toc-entry.lv3 { padding-left: 3.6em; }
 li.toc-entry a { text-decoration: none; }
 span.toc-page { color: #777; font-size: 0.85em; margin-left: 0.6em; white-space: nowrap; }
+figure.cover { break-after: page; page-break-after: always; }  /* the cover has its page to itself (ADR-109) */
 figure.cover img { max-height: 95vh; }
 """

@@ -46,7 +46,7 @@ The easiest way is the page in your browser:
 pubify app
 ```
 
-It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions and download the EPUBs; each book shows the pages worth comparing with the PDF and opens them side by side. Books are kept in `~/TechBook` (`--library` to change it).
+It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions and download the EPUBs; each book shows the pages worth comparing with the PDF and opens them side by side. "휴대폰 화면으로 보기" opens the EPUB in a phone-sized viewer that turns pages (screen size, text size, theme, contents, jump to a page of the PDF); it is a preview in a browser engine, not the reading app on your phone. Books are kept in `~/TechBook` (`--library` to change it).
 
 From the command line:
 
@@ -70,7 +70,7 @@ pubify reader-check book.techbook                     # what does not fit a phon
 
 `pubify reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
 
-While it converts, `pubify convert` prints the stage it is in and the pages done (`--quiet` turns that off, `--log FILE` also writes it to a file); in `pubify app` the card of a book shows the same, and its "로그" link opens the log of the last conversion.
+`pubify app` converts two books at a time (`--jobs N`). Docling runs on the graphics card when its environment has a PyTorch built for it (install that yourself; more than twice as fast on books with many tables), and on the CPU otherwise or when `TECHBOOK_DOCLING_DEVICE=cpu` (or `docling_device` in the config) is set. The pages of a long book are read by several worker processes (`TECHBOOK_PAGE_JOBS` sets how many; 1 reads them in order). While it converts, `pubify convert` prints the stage it is in and the pages done (`--quiet` turns that off, `--log FILE` also writes it to a file); in `pubify app` the card of a book shows the same, and its "로그" link opens the log of the last conversion.
 
 `pubify --help` and `pubify <command> --help` list every option: page ranges, style profiles (`--profile compact`), reviewer corrections (`--overrides`), title and author.
 

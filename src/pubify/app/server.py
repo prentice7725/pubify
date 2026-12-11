@@ -6,6 +6,9 @@ ever comes from a request; books are addressed by an id made from the PDF's hash
 * ``GET /``                          the page
 * ``GET /api/state``                 the library's books, the queue, the optional tools
 * ``GET /api/books/<id>/epub``       the book's EPUB, as a download
+* ``GET /read/<id>``                 the phone viewer of the book's EPUB (ADR-106)
+* ``GET /api/books/<id>/reading``    what the viewer shows: documents in order, contents, source pages
+* ``GET /book/<id>/<member>``        a file of the EPUB (no script runs in it)
 * ``POST /api/upload``               the PDF as the raw body, its name in ``X-File-Name`` (token)
 * ``POST /api/books/<id>/convert``   queue a conversion: profile, tables, ocr, force (token)
 * ``POST /api/books/<id>/review``    start a review server for the book; its URL (token)
@@ -13,7 +16,10 @@ ever comes from a request; books are addressed by an id made from the PDF's hash
 * ``POST /api/books/<id>/model-review``  queue a model review of the book: pages (a count) or page_list ("33, 365-369"), recheck (token; ADR-084, ADR-089)
 
 A book lives in ``<library>/<id>/``: the PDF under its own (cleaned) name, ``book.json``
-(name, time added) and the conversion in ``out/``. Conversions run one at a time.
+(name, time added) and the conversion in ``out/``. With one worker (the default of
+``Library``) conversions run one at a time in this process; ``pubify app`` starts two,
+and then each conversion runs in a process of its own (ADR-108). Model reviews run one
+at a time.
 """
 from __future__ import annotations
 
@@ -29,13 +35,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from pubify.app import reading
 from pubify.app.page import PAGE_HTML
+from pubify.app.viewer import VIEWER_HTML
 from pubify.engines import ocr as ocr_engine
 
 MAX_UPLOAD = 2 << 30  # 2 GiB
 MAX_BODY = 1 << 16
 _ID = r"([0-9a-f]{16})"
 _EPUB = re.compile(rf"^/api/books/{_ID}/epub$")
+_READ = re.compile(rf"^/read/{_ID}$")
+_READING = re.compile(rf"^/api/books/{_ID}/reading$")
+_MEMBER = re.compile(rf"^/book/{_ID}/(.+)$")
 _LOG = re.compile(rf"^/api/books/{_ID}/log$")
 _CONVERT = re.compile(rf"^/api/books/{_ID}/convert$")
 _REVIEW = re.compile(rf"^/api/books/{_ID}/review$")
@@ -70,9 +81,11 @@ LOG_NAME = "convert.log"  # in the book's folder, beside out/ (which a conversio
 class Library:
     """The books on disk and the conversion queue."""
 
-    def __init__(self, root: Path, tables: str | None = None, convert_opts: dict | None = None):
+    def __init__(self, root: Path, tables: str | None = None, convert_opts: dict | None = None, workers: int = 1):
         from pubify import externals
 
+        self.workers = max(1, int(workers))
+        self.reviewing = threading.Lock()  # one model review at a time
         self.convert_opts = convert_opts or {}
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -85,7 +98,8 @@ class Library:
         self.review_errors: dict[str, str] = {}  # id -> why the last model review stopped
         self.cancels: dict[str, threading.Event] = {}  # id -> set to stop the model review that runs
         self.echo = None  # gets the lines of a conversion's log (``serve`` prints them)
-        threading.Thread(target=self._worker, daemon=True).start()
+        for _ in range(self.workers):
+            threading.Thread(target=self._worker, daemon=True).start()
 
     # ------------------------------------------------------------------ books
 
@@ -301,7 +315,8 @@ class Library:
             if job.get("kind") == "review":
                 self.cancels[book_id] = threading.Event()
         if job.get("kind") == "review":
-            return self._run_model_review(book_id, job)
+            with self.reviewing:
+                return self._run_model_review(book_id, job)
         log = progress.Log(self.root / book_id / LOG_NAME, echo=self.echo, label=self._meta(self.root / book_id)["name"])
 
         def heard(stage: str, done: int | None, total: int | None) -> None:
@@ -317,16 +332,22 @@ class Library:
             # the corrections made in the review page stay with the book (ADR-076); one whose
             # block is no longer the same is set aside by the conversion (ADR-075)
             corrections = out.with_name(out.name + ".overrides.json")
-            with progress.listen(heard):
-                code = convert(pdf, out, cache_dir=self.cache, tables=opts["tables"], overrides=corrections if corrections.is_file() else None,
-                               profile=None if opts["profile"] == "default" else opts["profile"], force=opts["force"], ocr=opts.get("ocr"), **self.convert_opts)
+            asked = dict(cache_dir=self.cache, tables=opts["tables"], overrides=corrections if corrections.is_file() else None,
+                         profile=None if opts["profile"] == "default" else opts["profile"], force=opts["force"], ocr=opts.get("ocr"), **self.convert_opts)
+            if self.workers > 1:
+                code = _convert_apart(pdf, out, asked, heard, self.workers)
+            else:
+                with progress.listen(heard):
+                    code = convert(pdf, out, **asked)
             log.finish(f"exit code {code}")
             with self.lock:
                 self.jobs.pop(book_id, None)
         except Exception as exc:  # noqa: BLE001 - shown on the page; the app keeps serving
             log.failed(exc)
             with self.lock:
-                self.jobs[book_id] = {"state": "failed", "message": f"{type(exc).__name__}: {exc}"}
+                # a conversion that ran apart names its own error first; its traceback is in the log
+                told = str(exc).splitlines()[0] if isinstance(exc, ConversionFailed) and str(exc) else f"{type(exc).__name__}: {exc}"
+                self.jobs[book_id] = {"state": "failed", "message": told}
 
     def _run_model_review(self, book_id: str, job: dict) -> None:
         """Bundle, reviewer, apply. The corrections join the book's own corrections file
@@ -409,6 +430,75 @@ class Library:
                 "tools": [{"tool": t["tool"], "found": t["found"], "without": t["without"]} for t in externals.report()]}
 
 
+class ConversionFailed(RuntimeError):
+    """A conversion that failed in its own process; the message ends with its traceback."""
+
+
+_children: set = set()
+
+
+def _stop_children() -> None:
+    for child in list(_children):
+        if child.is_alive():
+            child.terminate()
+
+
+def _convert_child(events, pdf: str, out: str, asked: dict, page_jobs: int) -> None:
+    """Runs in a process of its own: the conversion, its progress and its result as events."""
+    import os
+    import traceback
+
+    from pubify import progress
+    from pubify.convert import PAGE_JOBS_ENV, convert
+
+    os.environ[PAGE_JOBS_ENV] = str(page_jobs)
+    try:
+        with progress.listen(lambda stage, done, total: events.put(("progress", stage, done, total))):
+            code = convert(Path(pdf), Path(out), **asked)
+        events.put(("done", code))
+    except BaseException as exc:  # noqa: BLE001 - told to the app, which shows it
+        events.put(("failed", f"{type(exc).__name__}: {exc}", traceback.format_exc()))
+
+
+def _convert_apart(pdf: Path, out: Path, asked: dict, heard, sharing: int) -> int:
+    """Convert in a child process and pass on what it reports (ADR-108). Two books at a
+    time need two processes: PDFium must not be used by two threads of one process, and
+    the parts of a conversion written in Python would wait for each other."""
+    import atexit
+    import multiprocessing
+
+    from pubify.convert import page_jobs
+
+    ctx = multiprocessing.get_context("spawn")
+    events = ctx.Queue()
+    # not a daemon: the conversion starts worker processes of its own to read the pages
+    child = ctx.Process(target=_convert_child, args=(events, str(pdf), str(out), asked, max(1, page_jobs() // sharing)))
+    if not _children:
+        atexit.register(_stop_children)
+    _children.add(child)
+    child.start()
+    try:
+        while True:
+            try:
+                event = events.get(timeout=0.5)
+            except queue.Empty:
+                if child.is_alive():
+                    continue
+                try:
+                    event = events.get(timeout=1.0)  # what it said last, if anything
+                except queue.Empty:
+                    raise ConversionFailed(f"the conversion process ended without a result (exit code {child.exitcode})") from None
+            if event[0] == "progress":
+                heard(*event[1:])
+            elif event[0] == "done":
+                return event[1]
+            else:
+                raise ConversionFailed(f"{event[1]}\n{event[2]}")
+    finally:
+        child.join(timeout=30)
+        _children.discard(child)
+
+
 def _handler(lib: Library, token: str, port_ref: list[int]):
     class Handler(BaseHTTPRequestHandler):
         server_version = "pubify-app"
@@ -448,13 +538,26 @@ def _handler(lib: Library, token: str, port_ref: list[int]):
                 m = _LOG.match(path)
                 if m:
                     return self._send(200, lib.log(m.group(1)).encode("utf-8"), "text/plain; charset=utf-8")
+                m = _READ.match(path)
+                if m:
+                    _, name = lib.epub(m.group(1))
+                    page = VIEWER_HTML.replace("__ID__", m.group(1)).replace("__NAME__", html.escape(Path(name).stem))
+                    return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                m = _READING.match(path)
+                if m:
+                    return self._json(200, reading.manifest(lib.epub(m.group(1))[0]))
+                m = _MEMBER.match(path)
+                if m:
+                    body, ctype = reading.member(lib.epub(m.group(1))[0], unquote(m.group(2)))
+                    # the book is shown, never run: no script, no request to anywhere else
+                    return self._send(200, body, ctype, {"Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; img-src 'self' data:"})
                 m = _EPUB.match(path)
                 if m:
                     epub, name = lib.epub(m.group(1))
                     ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "_")
                     disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
                     return self._send(200, epub.read_bytes(), "application/epub+zip", {"Content-Disposition": disposition})
-            except AppError as exc:
+            except (AppError, reading.ReadingError) as exc:
                 return self._json(404, {"error": str(exc)})
             return self._json(404, {"error": "not found"})
 
@@ -518,7 +621,7 @@ def make_server(lib: Library, port: int = 0, token: str | None = None) -> tuple[
 def serve(lib: Library, port: int = 0, open_browser: bool = True) -> None:
     server, _ = make_server(lib, port)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"pubify app: {url}  (library {lib.root}; Ctrl+C to stop)", flush=True)
+    print(f"pubify app: {url}  (library {lib.root}; {lib.workers} conversion(s) at a time; Ctrl+C to stop)", flush=True)
     lib.echo = lambda line: print(line, flush=True)
     if open_browser:
         webbrowser.open(url)
@@ -528,3 +631,4 @@ def serve(lib: Library, port: int = 0, open_browser: bool = True) -> None:
         pass
     finally:
         server.server_close()
+        _stop_children()

@@ -822,6 +822,10 @@ def _below_white_band(img, crop, box, scale: float, share: float = 0.2):
     return None
 
 
+SMALL_PICTURE = 0.08  # of the page: an ornament, not an illustration with words on it
+DISPLAY_TYPE = 2.0    # times the body size: a title, not a name set large on a drawing
+
+
 def _union(a, b_):
     return (min(a[0], b_[0]), min(a[1], b_[1]), max(a[2], b_[2]), max(a[3], b_[3]))
 
@@ -1517,6 +1521,7 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     vec += [ln for ln in h + v if id(ln) not in used_lines and not any(_contains(tb, ln) for tb in table_boxes)]
     figures = [(bx, "raster") for bx in images]
     clusters = []
+    shapes: dict[tuple, int] = {}  # per cluster: its parts that are shapes, not rules
     text_boxes = list(panels)  # boxes around running text: their small print is an aside, not footnotes
     todo = [(*g, 0) for g in _cluster(vec, pad=8.0, members=True)]
     while todo:
@@ -1526,6 +1531,7 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         if not panel and (count > 500 or not _holds_prose(box, remaining, ref) or _ruled_cells(box, items, remaining)):
             # hundreds of paths are a drawing, whatever text its extent reaches
             clusters.append((box, count))
+            shapes[tuple(box)] = sum(1 for it in items if min(it[2] - it[0], it[3] - it[1]) >= 1.5)
             continue
         # A box around running text (a column, an aside, a page frame, a rule down the
         # margin): its frame and background are decoration, the text stays text. A
@@ -1567,6 +1573,20 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             hit[2] = parts
         else:
             merged.append([box, origin, [box]])
+    # Shapes that reach out of a picture (a logo drawn over its edge) are part of what the
+    # reader sees there: the picture is cut with them, not through them (ADR-104).
+    for m in merged:
+        if m[1] == "vector":
+            continue
+        for cbox, _count in clusters:
+            if (shapes.get(tuple(cbox), 0) < 6  # rules and frames are no part of a picture
+                    or (cbox[2] - cbox[0]) * (cbox[3] - cbox[1]) >= 0.03 * page_area or not _overlap(m[0], cbox) or _contains(m[0], cbox)):
+                continue
+            u = _union(m[0], cbox)
+            if any(_center_in(u, ln.box) and not _center_in(m[0], ln.box) for ln in remaining):
+                continue  # text between them would fall inside
+            m[0] = u
+            m[2].append(cbox)
     text_lines = len(remaining)
     for box, origin, _parts in merged:
         inside = [ln for ln in remaining if _center_in(box, ln.box)]
@@ -1592,6 +1612,13 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             # Text set over a photo (a recipe over the dish): the photo stays a picture,
             # cut without the text, and the text is read as text (the plain-background
             # case was handled above)
+            regions.append(Region("figure", box, [], {"origin": origin, "without_text": True}))
+            continue
+        if (origin != "vector" and area < SMALL_PICTURE * page_area and scan_pictures is None
+                and any(_overlap(box, ln.box) and max(ln.size, ln.box[3] - ln.box[1]) >= DISPLAY_TYPE * ref for ln in remaining)):
+            # A small picture under words in display type (the ornament of a chapter opener):
+            # the words are the page's title, not a label of the picture. They stay text and
+            # the picture is cut without them (ADR-104).
             regions.append(Region("figure", box, [], {"origin": origin, "without_text": True}))
             continue
         under = _text_under(box, remaining, ref)

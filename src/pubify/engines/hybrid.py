@@ -27,12 +27,14 @@ from pubify import externals
 from pubify.cache import StageCache
 from pubify.engines.docling_adapter import to_ir as docling_to_ir
 from pubify.engines.native import _page_paths
+from pubify.geometry import bbox_to_canonical
 from pubify.isolation import build_env, run
 
 DOCLING_EXE = externals.docling()  # None when Docling is not installed: tables stay native
 DOCLING_MODELS = externals.docling_models()
 DOCLING_VERSION = "docling 2.115.0"
 RULES_VERSION = "table-hybrid-v1"
+CODE_FRAME = 14.0  # points between a listing and the rule that frames it
 _CAPTION = re.compile(r"^\s*(\[?표\s*[0-9]+[-.][0-9]+|表\s*[0-9]+[.\-][0-9]+|Table\s+[0-9]+)")
 
 
@@ -42,11 +44,16 @@ def available() -> bool:
 
 def candidates(pdf_path: Path, ir: dict, toc: set[int] = frozenset()) -> list[int]:
     """Pages to give Docling: native tables, captions, and pages ruled like a table
-    (not the printed contents, whose rules divide chapters)."""
+    (not the printed contents, whose rules divide chapters, and not counting the rules
+    over and under a listing: a table Docling finds over code is refused anyway, and
+    a book of framed listings would send half its pages for nothing; ADR-104)."""
     pages = {p["page_index"]: p for p in ir["pages"]}
     out = set()
+    code: dict[int, list] = {}
     for b in ir["blocks"]:
         pi = b["source_spans"][0]["page_index"]
+        if b["kind"] == "code":
+            code.setdefault(pi, []).extend(s["bbox"] for s in b["source_spans"] if s["page_index"] == pi)
         if b["kind"] == "table":
             out.add(pi)
         elif b["kind"] in ("caption", "paragraph", "heading") and _CAPTION.match(b["content"].get("text", "")):
@@ -60,6 +67,8 @@ def candidates(pdf_path: Path, ir: dict, toc: set[int] = frozenset()) -> list[in
             try:
                 h, _, _, _ = _page_paths(page)
                 width = geo["cropbox"][2] - geo["cropbox"][0]
+                if code.get(pi):
+                    h = [ln for ln in h if not _frames_code(bbox_to_canonical(geo["user_to_canonical"], ln), code[pi])]
                 if sum(1 for ln in h if ln[2] - ln[0] >= 0.4 * width) >= 3 or _ruled_rows(h, width) >= 3:
                     out.add(pi)
             finally:
@@ -67,6 +76,12 @@ def candidates(pdf_path: Path, ir: dict, toc: set[int] = frozenset()) -> list[in
     finally:
         pdf.close()
     return sorted(out)
+
+
+def _frames_code(rule: list[float], boxes: list) -> bool:
+    """A rule (canonical box) over, under or through one of the listings."""
+    y = (rule[1] + rule[3]) / 2
+    return any(c[1] - CODE_FRAME <= y <= c[3] + CODE_FRAME and rule[0] < c[2] and rule[2] > c[0] for c in boxes)
 
 
 def run_docling(pdf_path: Path, source_sha: str, pages: list[int], cache: StageCache, timeout: float = 3600) -> tuple[dict | None, dict]:

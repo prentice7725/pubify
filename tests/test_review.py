@@ -358,3 +358,47 @@ def test_the_review_page_gets_what_the_model_review_could_not_correct(book, tmp_
     (copy / "model-review.json").write_text("{not json", encoding="utf-8")
     assert app.book()["unresolved"] == []
 
+
+
+def _code(bid, page, text, ann=()):
+    b = _blk(bid, "code", page, "")
+    b["content"] = {"logical_text": text, "observed_text": text, "normalization_log": [], "annotations": list(ann), "line_count": text.count("\n"),
+                    "leading_whitespace_signature": []}
+    return b
+
+
+def _listing_ir():
+    return {"document": {"source_sha256": "a" * 64}, "pages": [{"page_index": 0}, {"page_index": 1}], "blocks": [
+        _blk("p0-b0001", "paragraph", 0, "본문"),
+        _code("p0-b0002", 0, "class A {\n    f();\n"),
+        _blk("p0-b0003", "page_artifact", 0, "12"),
+        _blk("p1-b0001", "footnote", 1, "1) 각주"),
+        _code("p1-b0002", 1, "    g();\n}\n", ann=[{"kind": "callout", "text": "❶", "line": 0}]),
+        _blk("p1-b0003", "paragraph", 1, "다음 본문"),
+    ]}
+
+
+def test_a_listing_in_two_blocks_is_joined_by_a_correction():
+    """ADR-112: what the rules leave apart, a reviewer joins: merge_next on a code block
+    takes the code block after it, past the page number and the footnotes between."""
+    from pubify import cleanup
+    from pubify.review import model
+
+    ir = _listing_ir()
+    assert cleanup.listing_seams(ir) == [("p0-b0002", "p1-b0002")]
+    hints = model.source_hints(None, ir, [])
+    assert "merge_next" in hints["p0-b0002"][0] and "p1-b0002" in hints["p0-b0002"][0]
+
+    accepted, rejected = model.translate(ir, [{"action": "merge_next", "block_id": "p0-b0002"},
+                                              {"action": "merge_next", "block_id": "p1-b0002"}], "m")
+    assert [a["block_id"] for a in accepted] == ["p0-b0002"] and len(rejected) == 1  # no code after the second one
+
+    ledger = apply_overrides(ir, _doc({"action": "merge_next", "block_id": "p0-b0002"}))
+    joined = next(b for b in ir["blocks"] if b["id"] == "p0-b0002")
+    assert joined["content"]["logical_text"] == "class A {\n    f();\n    g();\n}\n"
+    assert joined["content"]["annotations"] == [{"kind": "callout", "text": "❶", "line": 2}]
+    assert [s["page_index"] for s in joined["source_spans"]] == [0, 1]
+    assert [b["id"] for b in ir["blocks"]] == ["p0-b0001", "p0-b0002", "p0-b0003", "p1-b0001", "p1-b0003"]
+    assert ledger[0]["before"]["merged"]["id"] == "p1-b0002" and cleanup.listing_seams(ir) == []
+    with pytest.raises(OverrideError):  # code is not joined with prose
+        apply_overrides(_listing_ir(), _doc({"action": "merge_next", "block_id": "p1-b0002"}))

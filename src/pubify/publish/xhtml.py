@@ -4,8 +4,9 @@ One content document per conversion (chapter-level spine is M1, R-13). Every
 element carries the IR block id, so the EPUB can be checked against the IR
 block by block. Rules:
 
-* code: ``logical_text`` verbatim in ``<pre><code>``; circled callouts are
-  listed under the block, line numbers are dropped (they are not content);
+* code: ``logical_text`` verbatim in ``<pre><code>``; a circled callout is shown at
+  the end of its line by the style sheet (ADR-110), line numbers are dropped (they
+  are not content);
 * figures and tables: the original page region is rendered and cropped; tables
   get a semantic ``<table>`` *and* the original crop (ARCHITECTURE D3);
 * a figure without extracted text that covers most of a page is flagged as
@@ -300,10 +301,11 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                     parts.append(f'<p class="code-caption" id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</p>')
                 hl = {a["line"] for a in c.get("annotations", []) if a["kind"] == "highlight"}
                 cls = "code long" if code_rows(c["logical_text"]) > LONG_CODE_ROWS else "code"
-                parts.append(f'<pre class="{cls}" id="{bid}" {src}><code>{code_lines_html(c["logical_text"], hl)}</code></pre>')
-                callouts = [a for a in c.get("annotations", []) if a["kind"] == "callout"]
-                if callouts:
-                    parts.append('<ol class="callouts">' + "".join(f"<li>{_esc(a['text'])} (line {a['line'] + 1})</li>" for a in callouts) + "</ol>")
+                marks: dict[int, str] = {}
+                for a in c.get("annotations", []):
+                    if a["kind"] == "callout":
+                        marks[a["line"]] = marks.get(a["line"], "") + a["text"]
+                parts.append(f'<pre class="{cls}" id="{bid}" {src}><code>{code_lines_html(c["logical_text"], hl, marks)}</code></pre>')
             elif kind in ("figure", "table"):
                 photo = kind == "figure" and c.get("origin") in ("raster", "mixed")
                 data = cropper.crop(span["page_index"], span["bbox"], photo=photo, without_text=bool(c.get("without_text")))
@@ -358,13 +360,15 @@ def code_rows(text: str) -> int:
     return rows
 
 
-def code_lines_html(text: str, highlight: set[int] | None = None) -> str:
+def code_lines_html(text: str, highlight: set[int] | None = None, callouts: dict[int, str] | None = None) -> str:
     """Code written one line per block (ADR-027): each logical line is a span that the
     style sheet shows as a block with a hanging indent (class ``iN`` = N leading spaces),
     so the wrapped part of a long line continues inside the line's own indentation. The
     spaces and the newline stay inside the span: the text of the element, what a reader
     copies and the IR logical_text are the same (newlines between the spans would add an
-    empty line after every line)."""
+    empty line after every line). A line's callout marks are in ``data-co`` and drawn
+    after the line by the style sheet, so they are seen where the book prints them but
+    are not part of the code (ADR-110)."""
     lines = text.split("\n")
     trailing = lines[-1] == ""
     if trailing:
@@ -374,7 +378,8 @@ def code_lines_html(text: str, highlight: set[int] | None = None) -> str:
         indent = min(len(t) - len(t.lstrip(" ")), MAX_INDENT_CLASS)
         cls = f"cl i{indent}" + (" hl" if highlight and i in highlight and t else "")
         nl = "\n" if (i < len(lines) - 1 or trailing) else ""
-        out.append(f'<span class="{cls}">{_esc(t)}{nl}</span>')
+        co = f' data-co="{_esc(callouts[i])}"' if callouts and i in callouts else ""
+        out.append(f'<span class="{cls}"{co}>{_esc(t)}{nl}</span>')
     return "".join(out)
 
 

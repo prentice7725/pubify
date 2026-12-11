@@ -76,3 +76,22 @@ def test_the_cover_has_its_page_to_itself():
 
     assert "figure.cover { break-after: column !important; }" in VIEWER_HTML  # pages are columns in the viewer
     assert "figure.cover { break-after: page; page-break-after: always; }" in profile.css()
+
+
+def test_a_callout_is_shown_at_the_end_of_its_code_line_and_is_not_code():
+    import re
+
+    from pubify.publish import profile
+    from pubify.publish.xhtml import code_lines_html
+
+    html = code_lines_html("a = 1\n  b = 2\nc = 3", None, {0: "❶", 2: "❷❸"})
+    assert re.findall(r'<span class="cl i(\d)"( data-co="[^"]+")?>', html) == [("0", ' data-co="❶"'), ("2", ""), ("0", ' data-co="❷❸"')]
+    assert re.sub(r"<[^>]+>", "", html) == "a = 1\n  b = 2\nc = 3"  # the text of the element is the code alone
+    assert "pre.code span.cl[data-co]::after { content: attr(data-co); position: absolute; right: 0;" in profile.css()
+    assert "ol.callouts" not in profile.css()
+
+
+def test_the_last_page_of_a_document_can_be_scrolled_to_in_full():
+    from pubify.app.viewer import VIEWER_HTML
+
+    assert "d.documentElement.style.minWidth = `${pages * w}px`;" in VIEWER_HTML

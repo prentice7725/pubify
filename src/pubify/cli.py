@@ -114,6 +114,7 @@ def _logged(ns: argparse.Namespace, run):
 
 
 def _cmd_convert(ns: argparse.Namespace) -> int:
+    from pubify.conventions import ConventionsError
     from pubify.convert import OverrideError, convert
     from pubify.publish.profile import ProfileError
     from pubify.tiers import TierError
@@ -144,6 +145,9 @@ def _cmd_convert(ns: argparse.Namespace) -> int:
         return exitcodes.INPUT_FAILURE
     except ProfileError as exc:
         print(f"error: profile rejected: {exc}", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
+    except ConventionsError as exc:
+        print(f"error: conventions rejected: {exc}", file=sys.stderr)
         return exitcodes.INPUT_FAILURE
     except TierError as exc:
         print(f"error: tiers rejected: {exc}", file=sys.stderr)

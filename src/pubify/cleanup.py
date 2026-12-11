@@ -344,22 +344,139 @@ def join_code_across_pages(ir: dict) -> int:
         if j >= len(blocks) or blocks[j]["source_spans"][0]["page_index"] != pa + 1 or not marked(blocks[j], "top"):
             continue
         b = blocks[j]
-        ca, cb = a["content"], b["content"]
-        for key in ("observed_text", "logical_text"):
-            ca[key] = ca[key] + cb[key]
-        ca["line_count"] = ca["logical_text"].count("\n")
-        ca["leading_whitespace_signature"] = ca.get("leading_whitespace_signature", []) + cb.get("leading_whitespace_signature", [])
-        kept = [e for e in ca["normalization_log"] if e.get("detail") != OPEN_BOX["bottom"]]
-        ca["normalization_log"] = kept + [e for e in cb["normalization_log"] if e.get("detail") != OPEN_BOX["top"] and e not in kept]
-        ca["normalization_log"].append({"op": "other", "detail": "command box joined across a page break", "line": None})
-        if cb.get("evidence_grade") == "uncertain":
-            ca["evidence_grade"] = "uncertain"
-        a["source_spans"] = a["source_spans"] + [dict(s, order=len(a["source_spans"]) + k) for k, s in enumerate(b["source_spans"])]
-        a["provenance"]["transforms"] = sorted(set(a["provenance"]["transforms"]) | {"joined_across_pages"})
-        if _ORDER.get(b["qa"]["status"], 0) > _ORDER.get(a["qa"]["status"], 0):
-            a["qa"] = b["qa"]
+        _append_code(a, b, "command box joined across a page break", (OPEN_BOX["bottom"], OPEN_BOX["top"]))
         gone.add(b["id"])
         joined += 1
+    ir["blocks"] = [b for b in blocks if b["id"] not in gone]
+    return joined
+
+
+def _append_code(a: dict, b: dict, note: str, drop: tuple = ()) -> None:
+    """Code block ``b`` becomes the end of ``a``: text, annotations (their lines moved
+    down), log, source spans."""
+    ca, cb = a["content"], b["content"]
+    lines_before = ca["logical_text"].count("\n")
+    for key in ("observed_text", "logical_text"):
+        ca[key] = ca[key] + cb[key]
+    ca["line_count"] = ca["logical_text"].count("\n")
+    ca["leading_whitespace_signature"] = ca.get("leading_whitespace_signature", []) + cb.get("leading_whitespace_signature", [])
+    moved = [dict(an, line=an["line"] + lines_before) if an.get("kind") in ("callout", "highlight") else an for an in cb.get("annotations", [])]
+    if moved or ca.get("annotations"):
+        ca["annotations"] = ca.get("annotations", []) + moved
+    kept = [e for e in ca["normalization_log"] if e.get("detail") not in drop]
+    ca["normalization_log"] = kept + [e for e in cb["normalization_log"] if e.get("detail") not in drop and e not in kept]
+    ca["normalization_log"].append({"op": "other", "detail": note, "line": None})
+    if cb.get("evidence_grade") == "uncertain":
+        ca["evidence_grade"] = "uncertain"
+    a["source_spans"] = a["source_spans"] + [dict(s, order=len(a["source_spans"]) + k) for k, s in enumerate(b["source_spans"])]
+    a["provenance"]["transforms"] = sorted(set(a["provenance"]["transforms"]) | {"joined_across_pages"})
+    if _ORDER.get(b["qa"]["status"], 0) > _ORDER.get(a["qa"]["status"], 0):
+        a["qa"] = b["qa"]
+
+
+def listing_seams(ir: dict) -> list[tuple[str, str]]:
+    """Code that ends a page and the code that opens the next one, left as two blocks:
+    the rules did not show them to be one listing (ADR-111). Whether they are is for a
+    reviewer to see on the pages (ADR-112)."""
+    blocks = ir["blocks"]
+    out = []
+    for i, a in enumerate(blocks):
+        if a["kind"] != "code":
+            continue
+        pa = a["source_spans"][-1]["page_index"]
+        j = i + 1
+        while j < len(blocks) and blocks[j]["kind"] in ("page_artifact", "footnote"):
+            j += 1
+        if j < len(blocks) and blocks[j]["kind"] == "code" and blocks[j]["source_spans"][0]["page_index"] == pa + 1:
+            out.append((a["id"], blocks[j]["id"]))
+    return out
+
+
+def join_listing(a: dict, b: dict) -> None:
+    """Code block ``b`` becomes the end of ``a`` by a correction (ADR-112)."""
+    _append_code(a, b, "listing joined by a correction")
+
+
+_OPENERS, _CLOSERS = "([{", ")]}"
+
+
+def _unfinished(first: str, second: str) -> bool:
+    """Does the code of ``first`` stop in the middle: a bracket left open, its last line
+    indented, or ``second`` beginning indented or with a closing bracket? Counted, not
+    understood: brackets inside strings count too."""
+    depth = sum(first.count(c) for c in _OPENERS) - sum(first.count(c) for c in _CLOSERS)
+    last = next((ln for ln in reversed(first.split("\n")) if ln.strip()), "")
+    start = next((ln for ln in second.split("\n") if ln.strip()), "")
+    return depth > 0 or last[:1] in (" ", "\t") or start[:1] in (" ", "\t") or start.lstrip()[:1] in _CLOSERS
+
+
+PAGE_EDGE = 36.0  # pt from the edge of the text area: a listing this close runs to (or from) the edge
+
+
+def join_listings_across_pages(ir: dict, framed: bool = False) -> int:
+    """Join a listing cut by the page end (ADR-111): the code that ends a page at the
+    bottom of the text area and the code that opens the next page at its top, with
+    nothing but page furniture and footnotes between them. A listing that opens a page
+    under its own caption is a new one (the caption stands between), and so is one under
+    a rule; a listing with a rule under it has ended.
+
+    ``framed``: the book sets its listings between rules (``conventions``, ADR-113).
+    There one rule is enough to tell a cut listing wherever on the page it was cut: the
+    first part under a rule with none below it, or the second part over a rule with none
+    above it. Elsewhere it takes both rules, or both parts at the edges of the text area."""
+    from .engines.native import LISTING_RULED
+
+    def ruled(b, side):
+        return any(e.get("detail") == LISTING_RULED[side] for e in b["content"].get("normalization_log", []))
+
+    blocks = ir["blocks"]
+    lows: dict[int, float] = {}
+    highs: dict[int, float] = {}
+    for b in blocks:
+        if b["kind"] in ("page_artifact", "footnote"):
+            continue
+        for sp in b["source_spans"]:
+            if sp.get("bbox"):
+                pi = sp["page_index"]
+                highs[pi] = min(highs.get(pi, sp["bbox"][1]), sp["bbox"][1])
+                lows[pi] = max(lows.get(pi, sp["bbox"][3]), sp["bbox"][3])
+    if len(lows) < 4:
+        return 0
+    bottom = sorted(lows.values())[int(0.9 * (len(lows) - 1))]  # where full pages end
+    top = sorted(highs.values())[int(0.1 * (len(highs) - 1))]
+    gone: set[str] = set()
+    joined = 0
+    i = 0
+    while i < len(blocks):
+        a = blocks[i]
+        if a["id"] in gone or a["kind"] != "code":
+            i += 1
+            continue
+        last = a["source_spans"][-1]
+        pa = last["page_index"]
+        j = i + 1
+        while j < len(blocks) and blocks[j]["kind"] in ("page_artifact", "footnote") and blocks[j]["source_spans"][0]["page_index"] <= pa + 1:
+            j += 1
+        b = blocks[j] if j < len(blocks) else None
+        if (b is None or b["kind"] != "code" or b["source_spans"][0]["page_index"] != pa + 1 or not last.get("bbox") or not b["source_spans"][0].get("bbox")
+                or ruled(a, "under") or ruled(b, "over")):
+            i += 1
+            continue
+        # either both parts reach the edges of the text area, or the rules say so: one
+        # opens the first part and one closes the second, with none between (the page
+        # was broken early, before a line that would not fit)
+        at_edges = last["bbox"][3] >= bottom - PAGE_EDGE and b["source_spans"][0]["bbox"][1] <= top + PAGE_EDGE
+        by_rules = (ruled(a, "over") or ruled(b, "under")) if framed else (ruled(a, "over") and ruled(b, "under"))
+        # at the edges alone, the first part must also be unfinished: a listing that ends
+        # with the page and another that opens the next one look the same from afar
+        if not (by_rules or (at_edges and _unfinished(a["content"]["logical_text"], b["content"]["logical_text"]))):
+            i += 1
+            continue
+        _append_code(a, b, "listing joined across a page break")
+        gone.add(b["id"])
+        joined += 1
+        # stay on a: the listing may run over the next page too
+        blocks = [x for x in blocks if x["id"] not in gone]
     ir["blocks"] = [b for b in blocks if b["id"] not in gone]
     return joined
 

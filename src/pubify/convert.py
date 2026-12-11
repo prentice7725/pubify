@@ -37,7 +37,7 @@ import pypdfium2 as pdfium
 
 from pubify import __version__, exitcodes, schemas
 from pubify.cache import StageCache, code_version
-from pubify import cleanup, externals, figures, frontmatter, notes, progress, regions, scripts, tiers, xrefs
+from pubify import cleanup, conventions, externals, figures, frontmatter, notes, progress, regions, scripts, tiers, xrefs
 from pubify.engines import hybrid
 from pubify.engines import ocr as ocr_engine
 from pubify.engines import native as native_engine
@@ -116,14 +116,23 @@ def apply_overrides(ir: dict, overrides: dict, held: list[dict] | None = None) -
         before = {"kind": b["kind"], "content": copy.deepcopy(b["content"])}
         if action == "merge_next":
             k = ir["blocks"].index(b)
-            nxt = next((x for x in ir["blocks"][k + 1:] if x["id"] not in drop and x["kind"] != "page_artifact"), None)
-            if nxt is None or "text" not in b["content"] or "text" not in nxt["content"]:
-                raise OverrideError(f"override {ov['id']}: block {b['id']} has no following text block to merge")
-            ta, tb = b["content"]["text"], nxt["content"]["text"]
-            wide = native_engine._wide
-            b["content"]["text"] = ta + ("" if ta[-1:].isspace() or (wide(ta[-1:]) and wide(tb[:1])) else " ") + tb
-            b["source_spans"] = b["source_spans"] + [dict(s, order=len(b["source_spans"]) + i) for i, s in enumerate(nxt["source_spans"])]
-            before["merged"] = {"id": nxt["id"], "kind": nxt["kind"], "content": copy.deepcopy(nxt["content"])}
+            # a listing cut in two (by the page end, most often) is joined with the code after it,
+            # past the page number and the footnotes that stand between (ADR-112)
+            skipped = ("page_artifact", "footnote") if b["kind"] == "code" else ("page_artifact",)
+            nxt = next((x for x in ir["blocks"][k + 1:] if x["id"] not in drop and x["kind"] not in skipped), None)
+            if b["kind"] == "code":
+                if nxt is None or nxt["kind"] != "code":
+                    raise OverrideError(f"override {ov['id']}: code block {b['id']} has no following code block to merge")
+                before["merged"] = {"id": nxt["id"], "kind": nxt["kind"], "content": copy.deepcopy(nxt["content"])}
+                cleanup.join_listing(b, nxt)
+            else:
+                if nxt is None or "text" not in b["content"] or "text" not in nxt["content"]:
+                    raise OverrideError(f"override {ov['id']}: block {b['id']} has no following text block to merge")
+                ta, tb = b["content"]["text"], nxt["content"]["text"]
+                wide = native_engine._wide
+                b["content"]["text"] = ta + ("" if ta[-1:].isspace() or (wide(ta[-1:]) and wide(tb[:1])) else " ") + tb
+                b["source_spans"] = b["source_spans"] + [dict(s, order=len(b["source_spans"]) + i) for i, s in enumerate(nxt["source_spans"])]
+                before["merged"] = {"id": nxt["id"], "kind": nxt["kind"], "content": copy.deepcopy(nxt["content"])}
             ir["blocks"] = [x for x in ir["blocks"] if x is not nxt]
         elif action == "split":
             text = b["content"].get("text")
@@ -664,6 +673,7 @@ def restyle(book_dir: Path, pdf: Path, profile: str | Path | None = None, epubch
     qa_base["preservation"] = prev.get("preservation")
     qa_base["restyled"] = {"from_config_hash": prev["config_hash"]}
     qa_base["ocr"] = prev.get("ocr")
+    qa_base["conventions"] = prev.get("conventions")
     return _emit(ir, issues, pdf, book_dir, sha, prev["pages"], prev["writer"], title, authors, book_language(pre, ir),
                  prev["front_matter"].get("cover_page"), prof, epubcheck, pandoc, golden_dirs, qa_base,
                  {"restyled_from": prev["config_hash"]}, profile is not None, {}, t0, None)
@@ -684,6 +694,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     Quick checks (``stop_after_ir``) do not look at tiers."""
     pdf, out_dir = Path(pdf), Path(out_dir)
     prof = style_profile.load(profile)  # a bad profile stops before any work
+    given_conventions = conventions.load_given(out_dir)  # and so does a bad conventions file
     # what was asked for, kept in the QA report so a rebuild builds the same book (ADR-074)
     build = {"title": title, "authors": list(authors) if authors else None, "profile": _profile_spec(profile), "tier": tier,
              "tiers_file": str(Path(tiers_file).resolve()) if tiers_file else None, "ocr": ocr}
@@ -773,6 +784,9 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     cover_pi = frontmatter.cover_page(ir, outline_items)
     cleanup_stats["joined_across_pages"] = cleanup.join_across_pages(ir)
     cleanup_stats["code_joined_across_pages"] = cleanup.join_code_across_pages(ir)
+    # how the book is set is counted before the rules that depend on it run (ADR-113)
+    book_conventions = conventions.measure(ir, given_conventions)
+    cleanup_stats["listings_joined_across_pages"] = cleanup.join_listings_across_pages(ir, framed=book_conventions["listing_rules"]["value"] == "framed")
     cleanup_stats["footnotes_joined_across_pages"] = cleanup.join_footnotes_across_pages(ir)
     cleanup_stats.update(cleanup.resolve_break_hyphens(ir))
     cleanup_stats["captions_across_pages"] = cleanup.captions_across_pages(ir)
@@ -805,13 +819,15 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     title, authors = book_metadata(pdf, pre["document"]["metadata"], title or side.get("title"), authors or side.get("authors"))
 
     qa_base = {"coverage": _coverage(pre, ir, issues, pages), "front_matter": front, "cleanup": cleanup_stats, "tables_hybrid": hybrid_stats,
-               "overrides_applied": ledger, "tier": tier_rec, "build": build, "overrides_held": held, "ocr": ocr_rec}
+               "overrides_applied": ledger, "tier": tier_rec, "build": build, "overrides_held": held, "ocr": ocr_rec,
+               "conventions": book_conventions}
     t = time.monotonic()
     progress.report("preserve")
     qa_base["preservation"] = preservation.check(ir, pdf)  # review hints: what the PDF shows and the book does not (ADR-029)
     timings["preserve"] = round(time.monotonic() - t, 2)
     cfg = dict(pages=pages, writer=writer, tables=tables, overrides=str(overrides) if overrides else None, golden=[str(g) for g in golden_dirs or []],
-               **({"ocr": ocr} if ocr else {}))  # in the hash only when asked for, so --resume keeps earlier books
+               **({"ocr": ocr} if ocr else {}),  # in the hash only when asked for, so --resume keeps earlier books
+               **({"conventions": given_conventions} if given_conventions else {}))
     return _emit(ir, issues, pdf, out_dir, sha_before, pages, writer, title, authors, lang, cover_pi, prof, epubcheck, pandoc,
                  golden_dirs, qa_base, cfg, profile is not None, timings, t0, cache)
 
@@ -945,6 +961,8 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
             qa["build"] = qa_base["build"]
         if qa_base.get("overrides_held"):
             qa["overrides_held"] = qa_base["overrides_held"]
+        if qa_base.get("conventions"):
+            qa["conventions"] = qa_base["conventions"]
         for name, schema_name, doc in (("run-status.json", "run-status", status), ("qa-report.json", "qa-report", qa)):
             problems = schemas.errors(schema_name, doc)
             if problems:  # our own output must meet its contract

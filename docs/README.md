@@ -20,6 +20,7 @@
 5. [DECISIONS.md](DECISIONS.md) — 결정사항(ADR-007~012는 v0.2), 미결정사항, R-ID 대응표
 6. [DEVICE_TEST.md](DEVICE_TEST.md) — iPhone Apple Books 실기기 확인 절차와 결과 기록
 7. [techbook-reflow-review-v0.2.md](techbook-reflow-review-v0.2.md) — v0.1 재검토 원문(기준 문서, 수정하지 않음)
+8. [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md) — 결함을 변환기의 규칙으로 고칠지 모델 검수에 맡길지 정하는 기준과 결함별 담당
 
 ## 당장의 권고
 

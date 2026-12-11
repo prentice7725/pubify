@@ -123,9 +123,15 @@ pre.code code { font-family: inherit; }
 pre.code span.cl { display: block; }
 pre.code.long { break-inside: auto; page-break-inside: auto; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 pre.code.long span.cl { break-inside: avoid; page-break-inside: avoid; }
+/* a listing starts under its title, and neither one line of it nor its last line stands alone on a page (ADR-111) */
+p.code-caption { break-after: avoid; page-break-after: avoid; }
+pre.code.long span.cl:nth-child(-n+3) { break-after: avoid; page-break-after: avoid; }
+pre.code.long span.cl:nth-last-child(-n+3) { break-before: avoid; page-break-before: avoid; }
 pre.code span.hl { background-color: rgba(64, 128, 255, 0.28); }
 p.code-caption, figcaption, caption { font-size: 0.85em; color: #444; }
-ol.callouts { font-size: 0.85em; margin: 0.2em 0 0.8em; }
+/* callout marks: at the right of their line, not part of the code (ADR-110) */
+pre.code span.cl[data-co] { position: relative; padding-right: 1.6em; }
+pre.code span.cl[data-co]::after { content: attr(data-co); position: absolute; right: 0; top: 0; font-family: sans-serif; text-indent: 0; }
 li.numbered { list-style: none; }
 figure { margin: 0.8em 0; break-inside: avoid; page-break-inside: avoid; text-align: center; }
 figure img { max-width: 100%; height: auto; }

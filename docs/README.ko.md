@@ -33,6 +33,7 @@ uv run pubify convert book.pdf
 - 지금 폴더에 `book.epub`이 생기고, 검사 보고서와 검토 페이지는 `book.techbook/`에 들어간다. 같은 이름의 EPUB이 이미 있는데 pubify가 만든 것이 아니면 덮어쓰지 않고 멈춘다(`--out`으로 폴더를 정하면 된다).
 - 끝나면 EPUB 경로, EPUBCheck 결과, 원본과 대조해 볼 쪽이 나온다. 쪽번호는 PDF 뷰어처럼 1부터 센다.
 - 종료 코드: 0 변환됨(실패한 검사 없음), 3 입력 실패, 4 검사 실패. 예전처럼 "검토·실기기 확인 전"을 2로 받으려면 `--strict`를 준다.
+- 변환기는 규칙을 적용하기 전에 책의 조판 관례를 세고(ADR-113), 그 값은 `qa-report.json`의 `conventions`에 남는다. 잰 값이 틀렸으면 `<책 폴더>.conventions.json`으로 정한다. 결함을 변환기와 모델 검수 중 누가 고치는지는 [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md)에 있다.
 - 서재는 책을 두 권까지 동시에 변환한다(`pubify app --jobs N`으로 바꾼다, ADR-108). Docling은 그 환경의 PyTorch가 그래픽 카드를 쓸 수 있으면 그것으로 돈다(표가 많은 책에서 두 배 넘게 빠르다). GPU용 PyTorch는 직접 설치해야 하고, 프로세서로만 돌리려면 `TECHBOOK_DOCLING_DEVICE=cpu`(또는 설정 파일의 `docling_device`)를 준다.
 - 긴 책의 쪽은 작업 프로세스 여럿이 나눠 읽는다(ADR-107). 수는 환경 변수 `TECHBOOK_PAGE_JOBS`로 정하고, 1이면 차례로 읽는다.
 - 변환하는 동안 지금 단계와 읽은 쪽 수가 나온다. 서재에서는 책 카드에 나오고, 카드의 "로그" 링크로 마지막 변환의 기록(`convert.log`, 실패하면 traceback 포함)을 볼 수 있다. 명령줄에서는 `--quiet`로 끄고 `--log 파일`로 파일에도 남긴다(ADR-102).

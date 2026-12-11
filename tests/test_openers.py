@@ -207,3 +207,53 @@ def test_a_paragraph_that_is_the_title_word_for_word_is_its_heading():
     kinds = {b["id"]: b["kind"] for b in blocks}
     assert kinds["p0-b0001"] == "heading" and kinds["p1-b0001"] == "heading"
     assert kinds["p0-b0002"] == "paragraph" and kinds["p1-b0002"] == "paragraph"  # only the title line itself
+
+
+def test_a_listing_cut_by_the_page_end_is_one_listing():
+    from pubify import cleanup
+    from pubify.engines.native import LISTING_RULED
+
+    def block(bid, kind, page, top, bottom, text="", log=(), ann=()):
+        content = ({"logical_text": text, "observed_text": text, "normalization_log": list(log), "annotations": list(ann), "line_count": text.count("\n")}
+                   if kind == "code" else {"text": text})
+        return {"id": bid, "kind": kind, "content": content, "qa": {"status": "NOT_EVALUATED"}, "provenance": {"transforms": []},
+                "source_spans": [{"page_index": page, "bbox": [60, top, 400, bottom], "order": 0}]}
+
+    under = {"op": "other", "detail": LISTING_RULED["under"], "line": None}
+    blocks = []
+    for page in range(6):  # full pages of text, from 60 to 600
+        blocks.append(block(f"p{page}-top", "paragraph", page, 60, 80, "text"))
+        blocks.append(block(f"p{page}-foot", "page_artifact", page, 620, 630, str(page)))
+    by_id = {b["id"]: k for k, b in enumerate(blocks)}
+    # page 1 ends with code, page 2 opens with its rest (a callout on its second line)
+    blocks.insert(by_id["p1-foot"], block("a", "code", 1, 520, 598, "class A {\n    f();\n"))
+    blocks[by_id["p2-top"] + 1] = block("b", "code", 2, 60, 90, "    g();\n}\n", ann=[{"kind": "callout", "text": "❶", "line": 1}])
+    # page 3 ends with a listing that a rule closes; page 4 opens with another one
+    k = next(i for i, b in enumerate(blocks) if b["id"] == "p3-foot")
+    blocks.insert(k, block("c", "code", 3, 520, 598, "x = 1\n", log=[under]))
+    k = next(i for i, b in enumerate(blocks) if b["id"] == "p4-top")
+    blocks[k] = block("d", "code", 4, 60, 90, "y = 2\n")
+    # page 4 ends early with a listing under a rule; page 5 opens with code that a rule closes
+    over = {"op": "other", "detail": LISTING_RULED["over"], "line": None}
+    k = next(i for i, b in enumerate(blocks) if b["id"] == "p4-foot")
+    blocks.insert(k, block("e", "code", 4, 400, 500, "if x:\n", log=[over]))
+    k = next(i for i, b in enumerate(blocks) if b["id"] == "p5-top")
+    blocks[k] = block("f", "code", 5, 60, 90, "    z()\n", log=[under])
+    ir = {"blocks": blocks}
+    assert cleanup.join_listings_across_pages(ir) == 2
+    kept = {b["id"]: b for b in ir["blocks"]}
+    assert "b" not in kept and "c" in kept and "d" in kept and "f" not in kept
+    assert kept["e"]["content"]["logical_text"] == "if x:\n    z()\n"
+    a = kept["a"]["content"]
+    assert a["logical_text"] == "class A {\n    f();\n    g();\n}\n" and a["line_count"] == 4
+    assert a["annotations"] == [{"kind": "callout", "text": "❶", "line": 3}]  # the line it marks, counted in the whole listing
+    assert [s["page_index"] for s in kept["a"]["source_spans"]] == [1, 2]
+
+
+def test_a_listing_stays_with_its_title_and_no_line_of_it_stands_alone():
+    from pubify.publish import profile
+
+    css = profile.css()
+    assert "p.code-caption { break-after: avoid; page-break-after: avoid; }" in css
+    assert "pre.code.long span.cl:nth-child(-n+3) { break-after: avoid;" in css
+    assert "pre.code.long span.cl:nth-last-child(-n+3) { break-before: avoid;" in css

@@ -305,7 +305,8 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                 for a in c.get("annotations", []):
                     if a["kind"] == "callout":
                         marks[a["line"]] = marks.get(a["line"], "") + a["text"]
-                parts.append(f'<pre class="{cls}" id="{bid}" {src}><code>{code_lines_html(c["logical_text"], hl, marks)}</code></pre>')
+                lang = f' data-lang="{_esc(c["language"])}"' if c.get("language") else ""
+                parts.append(f'<pre class="{cls}" id="{bid}"{lang} {src}><code>{code_lines_html(c["logical_text"], hl, marks)}</code></pre>')
             elif kind in ("figure", "table"):
                 photo = kind == "figure" and c.get("origin") in ("raster", "mixed")
                 data = cropper.crop(span["page_index"], span["bbox"], photo=photo, without_text=bool(c.get("without_text")))

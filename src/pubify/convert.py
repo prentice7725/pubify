@@ -786,7 +786,9 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     cleanup_stats["code_joined_across_pages"] = cleanup.join_code_across_pages(ir)
     # how the book is set is counted before the rules that depend on it run (ADR-113)
     book_conventions = conventions.measure(ir, given_conventions)
-    cleanup_stats["listings_joined_across_pages"] = cleanup.join_listings_across_pages(ir, framed=book_conventions["listing_rules"]["value"] == "framed")
+    cleanup_stats["listing_badges_lifted"] = cleanup.lift_listing_badges(ir, conventions.badge_words(book_conventions))
+    cleanup_stats["listings_joined_across_pages"] = cleanup.join_listings_across_pages(
+        ir, framed=book_conventions["listing_rules"]["value"] == "framed", far_room=conventions.far_room(book_conventions))
     cleanup_stats["footnotes_joined_across_pages"] = cleanup.join_footnotes_across_pages(ir)
     cleanup_stats.update(cleanup.resolve_break_hyphens(ir))
     cleanup_stats["captions_across_pages"] = cleanup.captions_across_pages(ir)

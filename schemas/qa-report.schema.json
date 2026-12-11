@@ -335,7 +335,8 @@
           "value": {"type": "string"},
           "source": {"enum": ["measured", "given"]},
           "measured": {"type": "string", "description": "What was measured, when a given value replaced it."},
-          "counts": {"type": "object", "additionalProperties": {"type": "integer"}}
+          "counts": {"type": "object", "additionalProperties": {"type": "number"}},
+          "words": {"type": "array", "items": {"type": "string"}, "description": "listing_badges: the badges found."}
         }
       }
     }

@@ -132,6 +132,8 @@ p.code-caption, figcaption, caption { font-size: 0.85em; color: #444; }
 /* callout marks: at the right of their line, not part of the code (ADR-110) */
 pre.code span.cl[data-co] { position: relative; padding-right: 1.6em; }
 pre.code span.cl[data-co]::after { content: attr(data-co); position: absolute; right: 0; top: 0; font-family: sans-serif; text-indent: 0; }
+/* the badge over a listing that names its language (ADR-116) */
+pre.code[data-lang]::before { content: attr(data-lang); display: block; font-family: sans-serif; font-size: 0.8em; color: #555; text-indent: 0; margin-bottom: 0.3em; }
 li.numbered { list-style: none; }
 figure { margin: 0.8em 0; break-inside: avoid; page-break-inside: avoid; text-align: center; }
 figure img { max-width: 100%; height: auto; }

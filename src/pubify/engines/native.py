@@ -61,6 +61,19 @@ BREAK_HYPHEN_END = re.compile(r"[A-Za-z]-$")
 # normalization_log details of a command box cut by the page end (ADR-071); cleanup reads them
 LISTING_RULE = 16.0  # pt between a listing and the rule that opens or closes it
 LISTING_RULED = {"over": "rule over the listing", "under": "rule under the listing"}
+# a listing set in a drawn box (a tint or a border), with the room the box leaves over
+# its first line and under its last, in points (ADR-115)
+LISTING_BOXED = "listing in a box"
+_BOXED = re.compile(r"^listing in a box: ([\d.]+) over, ([\d.]+) under$")
+
+
+def listing_box(block: dict) -> tuple[float, float] | None:
+    """The room over and under a code block in its box, or None for one not in a box."""
+    for e in block["content"].get("normalization_log", []):
+        m = _BOXED.match(e.get("detail") or "")
+        if m:
+            return float(m.group(1)), float(m.group(2))
+    return None
 OPEN_BOX = {"bottom": "command box runs on past the page end", "top": "command box continues from the previous page"}
 _NOTE_REF_KINDS = ("paragraph", "list", "heading", "callout", "reference", "caption")  # text that may carry a footnote reference
 NOTE_SYMBOLS = "◆◇*†‡※"  # a reference printed as a mark, not a number ("빙정석◆", "철반석◆◆"; ADR-082)
@@ -1951,6 +1964,9 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         across = [ln for ln in drawn_rules if ln[2] - ln[0] >= 0.3 * pw and ln[0] < r and ln[2] > l]
         rg.extra["ruled"] = [side for side, near in (("over", lambda y: t - 2 <= y <= t + LISTING_RULE), ("under", lambda y: b - LISTING_RULE <= y <= b + 2))
                              if any(near((ln[1] + ln[3]) / 2) for ln in across)]
+        box = rg.extra.get("container")
+        if box is not None and "command_box" not in rg.extra:  # a command box is held by its rules
+            rg.extra["boxed"] = (max(0.0, box[3] - t), max(0.0, b - box[1]))
     return regions
 
 
@@ -2773,6 +2789,8 @@ def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
             log.append({"op": "other", "detail": OPEN_BOX[rg.extra["open"]], "line": None})
         for side in rg.extra.get("ruled", ()):
             log.append({"op": "other", "detail": LISTING_RULED[side], "line": None})
+        if rg.extra.get("boxed"):
+            log.append({"op": "other", "detail": f"{LISTING_BOXED}: {rg.extra['boxed'][0]:.1f} over, {rg.extra['boxed'][1]:.1f} under", "line": None})
         n_ascii = sum(1 for ln in rg.lines for c in ln.chars if c.ch.isascii())
         uncertain = n_ascii and off_grid / n_ascii > 0.02
         if uncertain:

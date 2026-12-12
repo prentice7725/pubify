@@ -58,22 +58,54 @@ _SENTENCE_END = re.compile(r"[.!?。！？:：」』)）\"”’]\s*(\d{1,3}\)?)
 _FULL_STOP = re.compile(r"[.!?。！？][\"”’」』)）]?\s*(\d{1,3})?\s*$")
 BREAK_HYPHEN = "­"  # stands for a hyphen at a line break until cleanup decides on it
 BREAK_HYPHEN_END = re.compile(r"[A-Za-z]-$")
-# normalization_log details of a command box cut by the page end (ADR-071); cleanup reads them
+# How a code block is set on the page is written twice: as values in the block's
+# ``layout`` (what the rules after reading use: ``listing_ruled``, ``listing_box``,
+# ``open_box``) and as lines of its normalization log (for a person who reads it). The
+# wording of the log decides nothing (ADR-118).
 LISTING_RULE = 16.0  # pt between a listing and the rule that opens or closes it
 LISTING_RULED = {"over": "rule over the listing", "under": "rule under the listing"}
 # a listing set in a drawn box (a tint or a border), with the room the box leaves over
 # its first line and under its last, in points (ADR-115)
 LISTING_BOXED = "listing in a box"
-_BOXED = re.compile(r"^listing in a box: ([\d.]+) over, ([\d.]+) under$")
+
+
+def listing_ruled(block: dict, side: str) -> bool:
+    """Is there a rule right over (or under) the code block?"""
+    return bool((block["content"].get("layout") or {}).get(f"rule_{side}"))
 
 
 def listing_box(block: dict) -> tuple[float, float] | None:
     """The room over and under a code block in its box, or None for one not in a box."""
-    for e in block["content"].get("normalization_log", []):
-        m = _BOXED.match(e.get("detail") or "")
-        if m:
-            return float(m.group(1)), float(m.group(2))
-    return None
+    box = (block["content"].get("layout") or {}).get("box")
+    return (box["over"], box["under"]) if box else None
+
+
+def open_box(block: dict, side: str) -> bool:
+    """Is the block a command box cut by the page end on that side ("bottom": it runs on
+    past the page end, "top": it continues from the previous page; ADR-071)?"""
+    return side in ((block["content"].get("layout") or {}).get("open") or ())
+
+
+def _code_layout(rg) -> dict:
+    """How a code block is set, as values the rules after reading can use (not as text
+    of the log). The type size of its first line beside the lines under it: a badge
+    over a listing is set in another size than the code, a first line of code is not
+    (ADR-117). The rules right over and under it, the room its drawn box leaves, and
+    the side on which the page end cut a command box (ADR-118)."""
+    out: dict = {}
+    if len(rg.lines) >= 2:
+        rest = statistics.median(ln.size for ln in rg.lines[1:])
+        if rest > 0:
+            out["first_line_size"] = round(rg.lines[0].size / rest, 3)
+    for side in rg.extra.get("ruled", ()):
+        out[f"rule_{side}"] = True
+    if rg.extra.get("boxed"):
+        out["box"] = {"over": round(rg.extra["boxed"][0], 1), "under": round(rg.extra["boxed"][1], 1)}
+    if rg.extra.get("open"):
+        out["open"] = [rg.extra["open"]]
+    return {"layout": out} if out else {}
+
+
 OPEN_BOX = {"bottom": "command box runs on past the page end", "top": "command box continues from the previous page"}
 _NOTE_REF_KINDS = ("paragraph", "list", "heading", "callout", "reference", "caption")  # text that may carry a footnote reference
 NOTE_SYMBOLS = "◆◇*†‡※"  # a reference printed as a mark, not a number ("빙정석◆", "철반석◆◆"; ADR-082)
@@ -2806,6 +2838,7 @@ def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
                 "leading_whitespace_signature": sig,
                 "normalization_log": log,
                 "annotations": ann,
+                **_code_layout(rg),
             },
             "qa": {"status": "REVIEW_REQUIRED" if uncertain else "NOT_EVALUATED", "checks": [{"rule": "code.grid_alignment", "status": "REVIEW_REQUIRED" if uncertain else "PASS"}]},
         })

@@ -772,6 +772,9 @@ def test_quickcheck_snapshot_and_diff(synthetic_dir, tmp_path, capsys):
     a, b = tmp_path / "a.json", tmp_path / "b.json"
     assert quickcheck.main(["snap", str(a), *pdfs, "--tables", "native", "--jobs", "2"]) == 0
     snap = json.loads(a.read_text(encoding="utf-8"))
+    code = snap.pop(quickcheck.CODE)
+    assert set(code) == set(snap) and all(set(c) == set(quickcheck.CODE_COUNTS) for c in code.values())
+    assert sum(c["dropped_chars"] for c in code.values()) == 0
     assert set(snap) == {"text_mixed.pdf", "mixed.pdf"} and all(snap.values())
     edited = dict(snap, **{"mixed.pdf": snap["mixed.pdf"][1:]})
     b.write_text(json.dumps(edited, ensure_ascii=False), encoding="utf-8")
@@ -793,6 +796,20 @@ def test_quickcheck_snapshot_and_diff(synthetic_dir, tmp_path, capsys):
     old.write_text(json.dumps({k: [r[:3] for r in v] for k, v in snap.items()}, ensure_ascii=False), encoding="utf-8")
     quickcheck.main(["diff", str(old), str(b)])
     assert "0 of 2 books changed" in capsys.readouterr().out
+
+    # the counts of what the rules did to the code: what changed, and the one change that fails
+    a.write_text(json.dumps({**snap, quickcheck.CODE: code}, ensure_ascii=False), encoding="utf-8")
+    moved = {**code, "mixed.pdf": dict(code["mixed.pdf"], joined=code["mixed.pdf"]["joined"] + 2, seams=3)}
+    b.write_text(json.dumps({**snap, quickcheck.CODE: moved}, ensure_ascii=False), encoding="utf-8")
+    capsys.readouterr()
+    assert quickcheck.main(["diff", str(a), str(b)]) == 0
+    out = capsys.readouterr().out
+    assert f"mixed.pdf: code joined {code['mixed.pdf']['joined']} -> {code['mixed.pdf']['joined'] + 2}, seams {code['mixed.pdf']['seams']} -> 3" in out
+    assert "code of 2 books" in out and "+2" in out and "FAIL" not in out
+    lost = {**code, "mixed.pdf": dict(code["mixed.pdf"], dropped_blocks=1, dropped_chars=6)}
+    b.write_text(json.dumps({**snap, quickcheck.CODE: lost}, ensure_ascii=False), encoding="utf-8")
+    assert quickcheck.main(["diff", str(a), str(b)]) == 1
+    assert "FAIL mixed.pdf: more characters of code are read and not shown (0 -> 6)" in capsys.readouterr().out
 
 
 def test_toc_entries_run_in_on_one_line_are_split():

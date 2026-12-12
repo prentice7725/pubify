@@ -211,15 +211,15 @@ def test_a_paragraph_that_is_the_title_word_for_word_is_its_heading():
 
 def test_a_listing_cut_by_the_page_end_is_one_listing():
     from pubify import cleanup
-    from pubify.engines.native import LISTING_RULED
 
     def block(bid, kind, page, top, bottom, text="", log=(), ann=()):
-        content = ({"logical_text": text, "observed_text": text, "normalization_log": list(log), "annotations": list(ann), "line_count": text.count("\n")}
+        content = ({"logical_text": text, "observed_text": text, "normalization_log": [], "annotations": list(ann), "line_count": text.count("\n"),
+                    "layout": {key: True for key in log}}
                    if kind == "code" else {"text": text})
         return {"id": bid, "kind": kind, "content": content, "qa": {"status": "NOT_EVALUATED"}, "provenance": {"transforms": []},
                 "source_spans": [{"page_index": page, "bbox": [60, top, 400, bottom], "order": 0}]}
 
-    under = {"op": "other", "detail": LISTING_RULED["under"], "line": None}
+    under = "rule_under"
     blocks = []
     for page in range(6):  # full pages of text, from 60 to 600
         blocks.append(block(f"p{page}-top", "paragraph", page, 60, 80, "text"))
@@ -234,7 +234,7 @@ def test_a_listing_cut_by_the_page_end_is_one_listing():
     k = next(i for i, b in enumerate(blocks) if b["id"] == "p4-top")
     blocks[k] = block("d", "code", 4, 60, 90, "y = 2\n")
     # page 4 ends early with a listing under a rule; page 5 opens with code that a rule closes
-    over = {"op": "other", "detail": LISTING_RULED["over"], "line": None}
+    over = "rule_over"
     k = next(i for i, b in enumerate(blocks) if b["id"] == "p4-foot")
     blocks.insert(k, block("e", "code", 4, 400, 500, "if x:\n", log=[over]))
     k = next(i for i, b in enumerate(blocks) if b["id"] == "p5-top")

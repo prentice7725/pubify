@@ -324,13 +324,13 @@ def join_code_across_pages(ir: dict) -> int:
     """Join a command box cut by the page end (ADR-071).
 
     native marks the part under the last rule of a page and the part above the first
-    rule of the next page (``native.OPEN_BOX`` in the normalization log). The two are
-    one box when nothing but page furniture, footnotes or figures stands between them.
+    rule of the next page (``native.open_box``). The two are one box when nothing but
+    page furniture, footnotes or figures stands between them.
     """
-    from .engines.native import OPEN_BOX
+    from .engines.native import OPEN_BOX, open_box
 
     def marked(b, side):
-        return b["kind"] == "code" and any(e.get("detail") == OPEN_BOX[side] for e in b["content"].get("normalization_log", []))
+        return b["kind"] == "code" and open_box(b, side)
 
     blocks = ir["blocks"]
     gone: set[str] = set()
@@ -346,6 +346,7 @@ def join_code_across_pages(ir: dict) -> int:
             continue
         b = blocks[j]
         _append_code(a, b, "command box joined across a page break", (OPEN_BOX["bottom"], OPEN_BOX["top"]))
+        (a["content"].get("layout") or {}).pop("open", None)  # the box is whole now
         gone.add(b["id"])
         joined += 1
     ir["blocks"] = [b for b in blocks if b["id"] not in gone]
@@ -367,6 +368,14 @@ def _append_code(a: dict, b: dict, note: str, drop: tuple = ()) -> None:
     kept = [e for e in ca["normalization_log"] if e.get("detail") not in drop]
     ca["normalization_log"] = kept + [e for e in cb["normalization_log"] if e.get("detail") not in drop and e not in kept]
     ca["normalization_log"].append({"op": "other", "detail": note, "line": None})
+    # how the whole is set: what either part says (a rule over or under it, a side cut by
+    # the page end), and the first part's own values where both have one (its box)
+    la, lb = ca.get("layout") or {}, cb.get("layout") or {}
+    if la or lb:
+        both = {**lb, **la}
+        if "open" in la and "open" in lb:
+            both["open"] = la["open"] + [s for s in lb["open"] if s not in la["open"]]
+        ca["layout"] = both
     if cb.get("evidence_grade") == "uncertain":
         ca["evidence_grade"] = "uncertain"
     a["source_spans"] = a["source_spans"] + [dict(s, order=len(a["source_spans"]) + k) for k, s in enumerate(b["source_spans"])]
@@ -415,6 +424,7 @@ def _split_at_badges(b: dict, words: list[str]) -> list[dict]:
                              if an.get("kind") not in ("callout", "highlight") or start <= an["line"] < start + len(body)]
         pc["normalization_log"] = [e for e in c.get("normalization_log", []) if e.get("line") is None or start <= e["line"] < start + len(body)]
         if k:
+            pc.pop("layout", None)  # measured on the whole block
             part["id"] = f"{b['id']}-{k + 1}"
             pc["normalization_log"].append({"op": "other", "detail": "listing split off at its language badge", "line": None})
         part["source_spans"] = [dict(span, bbox=[l, round(top + (bottom - top) * start / len(lines), 2), r, round(top + (bottom - top) * (start + len(body)) / len(lines), 2)])]
@@ -448,6 +458,7 @@ def lift_listing_badges(ir: dict, words: list[str]) -> int:
             if first.strip() not in words or not rest.strip():
                 continue
             c["logical_text"], c["language"] = rest, first.strip()
+            c.pop("layout", None)  # it described the line that left
             c["line_count"] = rest.count("\n")
             if c.get("leading_whitespace_signature"):
                 c["leading_whitespace_signature"] = c["leading_whitespace_signature"][1:]
@@ -513,10 +524,7 @@ def join_listings_across_pages(ir: dict, framed: bool = False, far_room: tuple[f
 
     ``far_room``: the room (over, under) from which a listing's box runs on past its
     text (``conventions.far_room``, ADR-115). Two boxed parts that both do are one listing."""
-    from .engines.native import LISTING_RULED, listing_box
-
-    def ruled(b, side):
-        return any(e.get("detail") == LISTING_RULED[side] for e in b["content"].get("normalization_log", []))
+    from .engines.native import listing_box, listing_ruled as ruled
 
     blocks = ir["blocks"]
     lows: dict[int, float] = {}

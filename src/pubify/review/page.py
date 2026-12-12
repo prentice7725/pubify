@@ -253,7 +253,7 @@ function editor(b) {
   wrap.append(ta, act);
   return wrap;
 }
-const FLAG_LABEL = {"preserve.text_missing":"글자 누락", "preserve.graphic_uncovered":"그림 미표시", "preserve.running_header":"쪽 머리글",
+const FLAG_LABEL = {"preserve.text_missing":"글자 누락", "preserve.code_dropped":"코드 글자 빠짐", "preserve.graphic_uncovered":"그림 미표시","preserve.running_header":"쪽 머리글",
                     "preserve.heading_repeats_title":"제목 반복", "preserve.link_target":"목차 링크"};
 function flagPages() { return [...new Set((book.flags || []).map(f => f.page))].sort((a, b) => a - b); }
 function renderFlags() {

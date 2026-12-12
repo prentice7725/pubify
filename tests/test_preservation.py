@@ -208,3 +208,23 @@ def test_report_in_the_qa_report_cli_and_review_page(synthetic_dir, tmp_path, ca
     (out / "qa-report.json").write_text(json.dumps(qa), encoding="utf-8")
     flags = ReviewApp(out, pdf).book()["flags"]
     assert flags == [{"page": 1, "rule": "preserve.text_missing", "message": "m", "bbox": [1, 2, 3, 4]}]
+
+
+def test_code_that_lost_a_line_it_was_read_with_is_reported():
+    """ADR-117: a rule that takes a line out of the code passes the page check (the block
+    still holds the line as observed) and the round trip (the EPUB equals what the rule
+    left). The block's own two texts are compared."""
+    def code(bid, observed, logical, **content):
+        return {"id": bid, "kind": "code", "provenance": {"transforms": []}, "source_spans": [{"page_index": 3, "bbox": [60, 100, 400, 200], "order": 0}],
+                "content": {"observed_text": observed, "logical_text": logical, "annotations": [], **content}}
+
+    ir = {"blocks": [
+        code("whole", "1: SELECT\n2:   a \u2460\n", "SELECT\n  a\n", annotations=[{"kind": "line_number", "text": "1:", "line": 0}, {"kind": "line_number", "text": "2:", "line": 1},
+                                                                           {"kind": "callout", "text": "\u2460", "line": 1}]),
+        code("badged", " Kotlin\nval x = 1\n", "val x = 1\n", language="Kotlin"),  # the badge is shown as the label
+        code("cut", "SELECT\n    customer_id\nFROM customers;\n", "    customer_id\nFROM customers;\n"),
+        code("reviewed", "va1 x = l\n", "val x = 1\n", evidence_grade="logical_reviewed"),
+    ]}
+    found = P.code_dropped(ir)
+    assert [(f["rule"], f["block_id"], f["count"], f["page_index"]) for f in found] == [("preserve.code_dropped", "cut", 6, 3)]
+    assert "'SELECT'" in found[0]["message"]

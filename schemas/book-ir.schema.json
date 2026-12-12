@@ -106,6 +106,24 @@
         "source_file_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
         "line_count": {"type": "integer", "minimum": 0},
         "leading_whitespace_signature": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "layout": {
+          "type": "object",
+          "description": "How the block is set on the page, as values for the rules that run after reading (ADR-117, ADR-118). The normalization log says the same in words, for a person.",
+          "additionalProperties": false,
+          "properties": {
+            "first_line_size": {"type": "number", "exclusiveMinimum": 0, "description": "The type size of the first line as read, over the median size of the lines under it."},
+            "rule_over": {"const": true, "description": "A rule stands right over the listing."},
+            "rule_under": {"const": true, "description": "A rule stands right under the listing."},
+            "box": {
+              "type": "object",
+              "description": "The listing is set in a drawn box (a tint or a border): the room in points the box leaves over the first line and under the last.",
+              "required": ["over", "under"],
+              "additionalProperties": false,
+              "properties": {"over": {"type": "number", "minimum": 0}, "under": {"type": "number", "minimum": 0}}
+            },
+            "open": {"type": "array", "items": {"enum": ["top", "bottom"]}, "description": "A command box cut by the page end on these sides."}
+          }
+        },
         "normalization_log": {
           "type": "array",
           "items": {

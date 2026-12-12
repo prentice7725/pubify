@@ -255,7 +255,7 @@
             "required": ["rule", "page_index", "message"],
             "additionalProperties": false,
             "properties": {
-              "rule": {"enum": ["preserve.text_missing", "preserve.graphic_uncovered", "preserve.running_header", "preserve.heading_repeats_title", "preserve.link_target"]},
+              "rule": {"enum": ["preserve.text_missing", "preserve.code_dropped", "preserve.graphic_uncovered", "preserve.running_header", "preserve.heading_repeats_title", "preserve.link_target"]},
               "page_index": {"$ref": "common.schema.json#/$defs/page_index"},
               "message": {"type": "string"},
               "count": {"type": "integer", "minimum": 0},
@@ -336,7 +336,9 @@
           "source": {"enum": ["measured", "given"]},
           "measured": {"type": "string", "description": "What was measured, when a given value replaced it."},
           "counts": {"type": "object", "additionalProperties": {"type": "number"}},
-          "words": {"type": "array", "items": {"type": "string"}, "description": "listing_badges: the badges found."}
+          "words": {"type": "array", "items": {"type": "string"}, "description": "listing_badges: the badges found."},
+          "not_badges": {"type": "object", "description": "listing_badges: lone words that open many listings and are code, with the counts that say so (ADR-117).",
+                         "additionalProperties": {"type": "object", "additionalProperties": {"type": "number"}}}
         }
       }
     }

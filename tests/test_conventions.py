@@ -6,13 +6,12 @@ import json
 import pytest
 
 from pubify import cleanup, conventions
-from pubify.engines.native import LISTING_RULED
 
 
 def _code(bid, page, top, bottom, text, rules=()):
-    log = [{"op": "other", "detail": LISTING_RULED[side], "line": None} for side in rules]
     return {"id": bid, "kind": "code", "qa": {"status": "NOT_EVALUATED"}, "provenance": {"transforms": []},
-            "content": {"logical_text": text, "observed_text": text, "normalization_log": log, "annotations": [], "line_count": text.count("\n")},
+            "content": {"logical_text": text, "observed_text": text, "normalization_log": [], "annotations": [], "line_count": text.count("\n"),
+                        "layout": {f"rule_{side}": True for side in rules}},
             "source_spans": [{"page_index": page, "bbox": [60, top, 400, bottom], "order": 0}]}
 
 
@@ -56,7 +55,7 @@ def test_a_rule_that_depends_on_the_convention_asks_for_it():
     def cut_book():
         ir = _book(True)
         second = next(b for b in ir["blocks"] if b["id"] == "second")
-        second["content"]["normalization_log"] = []
+        second["content"]["layout"] = {}
         return ir
 
     ir = cut_book()
@@ -167,7 +166,7 @@ def test_probe_shows_sample_pages_and_keeps_the_usable_answer(synthetic_dir, tmp
 
 
 def _boxed(block, over, under):
-    block["content"]["normalization_log"].append({"op": "other", "detail": f"listing in a box: {over:.1f} over, {under:.1f} under", "line": None})
+    block["content"]["layout"]["box"] = {"over": over, "under": under}
     return block
 
 
@@ -223,7 +222,7 @@ def test_one_rule_does_not_join_listings_held_by_boxes():
     # command on the next page... is not what closes it; only the boxes can tell
     ir = _box_book(cut=(12.0, 15.0))
     first = next(b for b in ir["blocks"] if b["id"] == "first")
-    first["content"]["normalization_log"].append({"op": "other", "detail": LISTING_RULED["over"], "line": None})
+    first["content"]["layout"]["rule_over"] = True
     assert cleanup.join_listings_across_pages(ir, framed=True) == 0
 
 
@@ -266,6 +265,71 @@ def test_a_word_that_heads_many_listings_is_a_badge():
     assert rec["listing_badges"]["value"] == "none" and conventions.badge_words(rec) == []
     # a person may say the book has none
     assert conventions.badge_words(conventions.measure(_badge_book(), {"listing_badges": "none"})) == []
+
+
+def _headed(first_lines: list[str], body: str, extra: str = "") -> dict:
+    """A book of listings: one per page, the first ``len(first_lines)`` headed by those lines."""
+    blocks = []
+    for page in range(max(10, len(first_lines))):
+        head = first_lines[page] + "\n" if page < len(first_lines) else ""
+        blocks += [_text(f"p{page}-a", page, 60, 80), _code(f"p{page}-c", page, 100, 200, head + body + extra)]
+    return {"blocks": blocks}
+
+
+def test_a_word_that_opens_the_code_itself_is_no_badge():
+    """ADR-117: what must not be lifted. A lone word may open many listings and be their
+    first line of code; lifting it takes a line out of the code a reader copies."""
+    # SQL set with the keyword on a line of its own: the line under it is set deeper
+    sql = _headed(["SELECT"] * 10, "    customer_id,\n    customer_name\nFROM customers;\n")
+    rec = conventions.measure(sql)["listing_badges"]
+    assert rec["value"] == "none" and "words" not in rec
+    assert rec["not_badges"] == {"SELECT": {"heads": 10, "line_under_set_deeper": 10, "elsewhere_in_code": 0}}
+    before = [b["content"]["logical_text"] for b in sql["blocks"] if b["kind"] == "code"]
+    assert cleanup.lift_listing_badges(sql, conventions.badge_words({"listing_badges": rec})) == 0
+    assert [b["content"]["logical_text"] for b in sql["blocks"] if b["kind"] == "code"] == before
+    # a word the code also writes elsewhere (here inside the statements) more often than it heads a listing
+    plsql = _headed(["BEGIN"] * 10, "UPDATE t SET a = 1;\nIF a THEN\nBEGIN\nNULL;\nEND;\nBEGIN TRANSACTION;\nCOMMIT;\n")
+    rec = conventions.measure(plsql)["listing_badges"]
+    assert rec["value"] == "none" and rec["not_badges"]["BEGIN"]["elsewhere_in_code"] == 20
+    # half the listings of a book: still code
+    half = _headed(["SELECT"] * 5, "    a, b\nFROM t;\n")
+    assert conventions.measure(half)["listing_badges"]["value"] == "none"
+    # a badge beside such a word stays a badge, and only the badge is lifted
+    both = _headed(["SELECT"] * 5, "    a, b\nFROM t;\n")
+    for b in [b for b in both["blocks"] if b["kind"] == "code"][5:]:
+        b["content"]["logical_text"] = " Kotlin\nval x = 1\n"
+    rec = conventions.measure(both)["listing_badges"]
+    assert rec["value"] == "badged" and rec["words"] == ["Kotlin"] and list(rec["not_badges"]) == ["SELECT"]
+    assert cleanup.lift_listing_badges(both, conventions.badge_words({"listing_badges": rec})) == 5
+    assert sum(b["content"]["logical_text"].startswith("SELECT\n") for b in both["blocks"] if b["kind"] == "code") == 5
+    # the badge's own word inside its listings (a comment, a string) does not undo it
+    named = _headed([" Kotlin"] * 10, "val a = 1\n", "// Kotlin\n")
+    assert conventions.measure(named)["listing_badges"]["value"] == "badged"
+
+
+def test_a_lone_word_set_in_the_size_of_the_code_is_code():
+    """ADR-117: a keyword on a line of its own with nothing set deeper under it, written
+    nowhere else in the code, reads exactly like a badge. The type tells them apart: a
+    badge is set in another size than the code under it (11.3pt over 15.9pt in the book
+    of ADR-116), a first line of code is not."""
+    def sized(ir, size):
+        for b in ir["blocks"]:
+            if b["kind"] == "code":
+                b["content"]["layout"] = {"first_line_size": size}
+        return ir
+
+    flat = sized(_headed(["SELECT"] * 10, "customer_id\nFROM\ncustomers;\n"), 1.0)
+    rec = conventions.measure(flat)["listing_badges"]
+    assert rec["value"] == "none" and rec["not_badges"]["SELECT"] == {"heads": 10, "line_under_set_deeper": 0, "elsewhere_in_code": 0, "set_in_the_size_of_the_code": 10}
+    small = sized(_headed([" Kotlin"] * 10, "val a = 1\n"), 0.711)
+    rec = conventions.measure(small)["listing_badges"]
+    assert rec["value"] == "badged" and "not_badges" not in rec
+    cleanup.lift_listing_badges(small, rec["words"])
+    assert not any("layout" in b["content"] for b in small["blocks"] if b["kind"] == "code")  # it described the line that left
+    # left open: a book read without the sizes (read by OCR, or an IR from before) is told by the letters alone
+    unsized = _headed(["SELECT"] * 10, "customer_id\nFROM\ncustomers;\n")
+    assert conventions.measure(unsized)["listing_badges"]["value"] == "badged"
+    assert conventions.badge_words(conventions.measure(unsized, {"listing_badges": "none"})) == []
 
 
 def test_a_badge_leaves_the_code_and_a_badged_listing_is_a_new_one():

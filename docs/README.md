@@ -2,7 +2,7 @@
 
 > 기술서적 PDF를 iPhone에서 읽기 편한 **reflowable EPUB3**로 변환하면서, 코드·표·도식의 정보 손실을 검출하고 통제하는 로컬 우선 도구.
 
-- 상태: **알파, 오픈소스(Apache-2.0)** — 한·일·영 책 약 20권으로 개발. 결정 기록은 [DECISIONS.md](DECISIONS.md) ADR-001~073.
+- 상태: **알파, 오픈소스(Apache-2.0)** — 한·일·영 책 약 40권으로 개발. 결정 기록은 [DECISIONS.md](DECISIONS.md) ADR-001~118.
 - 기준일: 2026-11-23 (JST), v0.2 반영 2026-11-25
 - 핵심 원칙: **원문 정확성 > 누락 방지 > 모바일 가독성 > 변환 속도**
 - 주요 산출물: `<책 이름>.epub`, `content.json`, `qa-report.json`, `review.html`, `run-manifest.json`
@@ -20,7 +20,7 @@
 5. [DECISIONS.md](DECISIONS.md) — 결정사항(ADR-007~012는 v0.2), 미결정사항, R-ID 대응표
 6. [DEVICE_TEST.md](DEVICE_TEST.md) — iPhone Apple Books 실기기 확인 절차와 결과 기록
 7. [techbook-reflow-review-v0.2.md](techbook-reflow-review-v0.2.md) — v0.1 재검토 원문(기준 문서, 수정하지 않음)
-8. [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md) — 결함을 변환기의 규칙으로 고칠지 모델 검수에 맡길지 정하는 기준과 결함별 담당
+8. [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md) — 결함을 변환기의 규칙으로 고칠지 모델 검수에 맡길지 정하는 기준과 결함별 담당, 책의 조판 관례, 바뀐 것을 어디에 적는지. 지금 유효한 규칙은 여기서 본다
 
 ## 당장의 권고
 

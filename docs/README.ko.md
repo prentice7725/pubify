@@ -2,11 +2,17 @@
 
 기술서적 PDF를 iPhone에서 읽기 좋은 reflowable EPUB3로 바꾸면서 코드·표·그림의 정보 손실을 검출하는 로컬 도구. 설계 문서는 [docs/](README.md)에 있다. 영어 안내는 [README](../README.md).
 
-현재 단계는 **M2**다. 동작하는 명령은 `inspect`(PDF 사전 분석), `extract`(native 엔진으로 Book IR 생성), `convert`·`convert-batch`(EPUB 생성과 검증), `tier`(책 등급 제안), `restyle`(재추출 없이 EPUB만 다시 만들기), `app`(브라우저 변환 화면), `review`(브라우저 검토·교정), `doctor`(외부 도구 점검), `record-reader`(실기기 확인 기록)다.
+상태는 **알파**다. 한국어·일본어·영어 책 약 40권으로 개발했고, 처음 보는 조판에서는 틀릴 수 있다. 명령은 `app`(브라우저 변환 화면), `convert`·`convert-batch`(EPUB 생성과 검증), `review`(브라우저 검토·교정), `check`(보존 검사), `conventions`(책의 조판 관례), `model-review`(모델 검수), `reader-check`(폰 화면 점검), `tier`(책 등급 제안), `restyle`(재추출 없이 EPUB만 다시 만들기), `doctor`(외부 도구 점검), `inspect`(PDF 사전 분석), `extract`(Book IR만 생성), `record-reader`(실기기 확인 기록)다.
 
 ## 준비
 
-Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요하다.
+Python 3.12 이상이 필요하다. 쓰기만 할 때는 설치한다.
+
+```powershell
+uv tool install git+https://github.com/<owner>/pubify
+```
+
+저장소를 받아 개발할 때는 [uv](https://docs.astral.sh/uv/)로 환경을 만들고, 아래 명령 앞에 `uv run`을 붙인다.
 
 ```powershell
 uv sync
@@ -33,7 +39,8 @@ uv run pubify convert book.pdf
 - 지금 폴더에 `book.epub`이 생기고, 검사 보고서와 검토 페이지는 `book.techbook/`에 들어간다. 같은 이름의 EPUB이 이미 있는데 pubify가 만든 것이 아니면 덮어쓰지 않고 멈춘다(`--out`으로 폴더를 정하면 된다).
 - 끝나면 EPUB 경로, EPUBCheck 결과, 원본과 대조해 볼 쪽이 나온다. 쪽번호는 PDF 뷰어처럼 1부터 센다.
 - 종료 코드: 0 변환됨(실패한 검사 없음), 3 입력 실패, 4 검사 실패. 예전처럼 "검토·실기기 확인 전"을 2로 받으려면 `--strict`를 준다.
-- 변환기는 규칙을 적용하기 전에 책의 조판 관례를 세고(ADR-113), 그 값은 `qa-report.json`의 `conventions`에 남는다. 잰 값이 틀렸으면 `<책 폴더>.conventions.json`으로 정한다. 세어서 정하지 못한 관례는 `pubify conventions ask <책 폴더> <PDF>`로 모델에게 표본 쪽을 보여 주고 묻는다(ADR-114, Claude Code 필요). 결함을 변환기와 모델 검수 중 누가 고치는지는 [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md)에 있다.
+- 변환기는 규칙을 적용하기 전에 책의 조판 관례를 세고(ADR-113), 그 값은 `qa-report.json`의 `conventions`에 남는다. 잰 값이 틀렸으면 `<책 폴더>.conventions.json`으로 정한다. 지금 재는 관례는 셋이다: 코드 목록을 선 사이에 싣는지(`listing_rules`), 바탕색 상자에 싣는지(`listing_boxes`), 목록 머리에 언어 이름 딱지를 다는지(`listing_badges`). `pubify conventions show <책 폴더> <PDF>`로 본다. 세어서 정하지 못한 관례는 `pubify conventions ask <책 폴더> <PDF>`로 모델에게 표본 쪽을 보여 주고 묻는다(ADR-114, Claude Code 필요).
+- 코드에서 줄 번호, 번호 표시, 언어 딱지는 떼어 따로 둔다. 읽힌 글자가 책의 코드 어디에도 남지 않으면 보존 검사가 `preserve.code_dropped`로 알린다(ADR-117). 결함을 변환기와 모델 검수 중 누가 고치는지는 [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md)에 있다.
 - 서재는 책을 두 권까지 동시에 변환한다(`pubify app --jobs N`으로 바꾼다, ADR-108). Docling은 그 환경의 PyTorch가 그래픽 카드를 쓸 수 있으면 그것으로 돈다(표가 많은 책에서 두 배 넘게 빠르다). GPU용 PyTorch는 직접 설치해야 하고, 프로세서로만 돌리려면 `TECHBOOK_DOCLING_DEVICE=cpu`(또는 설정 파일의 `docling_device`)를 준다.
 - 긴 책의 쪽은 작업 프로세스 여럿이 나눠 읽는다(ADR-107). 수는 환경 변수 `TECHBOOK_PAGE_JOBS`로 정하고, 1이면 차례로 읽는다.
 - 변환하는 동안 지금 단계와 읽은 쪽 수가 나온다. 서재에서는 책 카드에 나오고, 카드의 "로그" 링크로 마지막 변환의 기록(`convert.log`, 실패하면 traceback 포함)을 볼 수 있다. 명령줄에서는 `--quiet`로 끄고 `--log 파일`로 파일에도 남긴다(ADR-102).
@@ -54,13 +61,21 @@ uv run pytest -q
 uv run python tests/e2e/inspect_corpus.py --corpus books --fixtures tests/fixtures/synthetic --check-immutable
 ```
 
+규칙을 바꾼 뒤에는 가진 책들로 전후를 비교한다(ADR-118). 달라진 쪽과, 규칙이 코드에 한 일의 수(이은 블록, 의심 표시, 뗀 딱지)가 나오고, 읽고서 보이지 않는 코드 글자가 늘면 실패한다. 스냅샷에는 책의 글이 들어 있으므로 git에 넣지 않는다.
+
+```powershell
+uv run python -m pubify.tools.quickcheck snap before.json 책1.pdf 책2.pdf
+uv run python -m pubify.tools.quickcheck snap after.json 책1.pdf 책2.pdf
+uv run python -m pubify.tools.quickcheck diff before.json after.json
+```
+
 합성 fixture를 다시 만들려면 `uv run python -m tests.fixtures.synthetic.make_fixtures --force`.
 
 ## 폴더
 
 | 경로 | 내용 |
 |---|---|
-| `src/pubify/` | CLI, preflight, 좌표 변환, 스키마 검증, native 엔진, Docling 어댑터, 격리 실행 |
+| `src/pubify/` | CLI, native 엔진과 OCR, 정리 규칙(`cleanup`), 조판 관례(`conventions`), QA, EPUB 출력, 서재 앱, 모델 검수 |
 | `bench/` | 구간 선정, golden 도구, 엔진 실행·평가 도구 |
 | `schemas/` | 데이터 계약(JSON Schema 2020-12): 공통·preflight·Book IR·실행 상태·벤치마크 선정 |
 | `tests/fixtures/synthetic/` | 직접 만든 공개 가능한 PDF fixture와 기대값 |

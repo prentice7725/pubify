@@ -64,6 +64,33 @@ def test_the_server_shows_the_book_and_lets_no_script_run_in_it(book):
         server.server_close()
 
 
+def test_the_viewer_shows_the_source_page_beside_the_screen(book):
+    """ADR-121: the page of the PDF the text on the screen was read from, as a picture."""
+    lib, book_id = book
+    server, _token = make_server(lib)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        status, headers, body = _request(port, "GET", f"/api/books/{book_id}/source/0.jpg")
+        assert status == 200 and headers["Content-Type"] == "image/jpeg" and body[:2] == b"\xff\xd8"
+        assert lib.source_page(book_id, 0) is lib.source_page(book_id, 0)  # kept: not rendered again
+        assert _request(port, "GET", f"/api/books/{book_id}/source/9999.jpg")[0] == 404  # no such page
+        assert _request(port, "GET", f"/api/books/{book_id}/source/..%2Fbook.jpg")[0] == 404
+        assert _request(port, "GET", "/api/books/0123456789abcdef/source/0.jpg")[0] == 404
+        assert _request(port, "GET", f"/api/books/{book_id}/source/0.jpg", host="evil.example:80")[0] == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+    html = viewer.VIEWER_HTML
+    assert 'id="srcimg"' in html and "/source/${src.at}.jpg" in html and 'id="showsrc"' in html
+    # a screen in the middle of a long block names no page: the page before it is shown
+    assert "if (first === null && before !== null) first = last = before;" in html
+    # the bar keeps the room of the place it names: a longer one does not push the screen down
+    assert re.search(r"#where \{[^}]*min-width:25em[^}]*white-space:nowrap", html) and "new ResizeObserver(fit).observe" in html
+    from pubify.app.page import PAGE_HTML
+    assert "원본과 나란히 보기" in PAGE_HTML and "블록 교정" in PAGE_HTML and "휴대폰 화면으로 보기" not in PAGE_HTML
+
+
 def test_the_viewer_opens_at_the_width_the_model_review_looks_at():
     shots = (Path(reading.__file__).parents[1] / "review" / "epub_shots.py").read_text(encoding="utf-8")
     assert int(re.search(r"^WIDTH = (\d+)", shots, re.M).group(1)) == viewer.WIDTH
@@ -76,6 +103,12 @@ def test_the_cover_has_its_page_to_itself():
 
     assert "figure.cover { break-after: column !important; }" in VIEWER_HTML  # pages are columns in the viewer
     assert "figure.cover { break-after: page; page-break-after: always; }" in profile.css()
+    # so has a leaf of the front matter (ADR-120)
+    assert "div.leaf { break-before: column !important; break-after: column !important; }" in VIEWER_HTML
+    # a printed table of contents starts a page, and its later pages run on (ADR-122)
+    assert "ul.printed-toc { break-before: column !important; }" in VIEWER_HTML
+    assert "ul.printed-toc ~ ul.printed-toc { break-before: auto !important; }" in VIEWER_HTML
+    assert "ul.printed-toc { break-before: page; page-break-before: always; }" in profile.css()
 
 
 def test_a_callout_is_shown_at_the_end_of_its_code_line_and_is_not_code():

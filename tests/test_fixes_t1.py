@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,96 @@ def test_cover_does_not_take_the_next_page_into_its_alt(tmp_path):
     note = [b for b in ir["blocks"] if "AuthorNote" in b["content"].get("text", "")]
     assert note and all(b["source_spans"][0]["page_index"] == 1 for b in note)  # shown as text, starting on its own page
     assert not [f for f in P.check(ir, pdf)["findings"] if f["rule"] == "preserve.text_missing"]
+
+
+def _drawn_first_page(path: Path, fills: list, words: int = 0) -> None:
+    """Page 0: coloured fields (``fills``: grey level, x, y, width, height), a title and a
+    byline set as text over them, and ``words`` lines of prose. Pages 1 and 2: body text."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(path), pagesize=A4, invariant=1)
+    for grey, x, y, w, h in fills:
+        c.setFillGray(grey)
+        c.rect(x, y, w, h, stroke=0, fill=1)
+    c.setFillGray(0.0)
+    c.setFont("Helvetica-Bold", 30)
+    c.drawString(60, 600, "Kubernetes in Practice")
+    c.setFont("Helvetica", 12)
+    c.drawString(60, 760, "A. Writer and B. Writer")
+    for k in range(words):
+        c.drawString(60, 540 - 15 * k, f"Line {k} {PROSE}")
+    c.showPage()
+    for tag in ("Second", "Third"):
+        _para(c, 780, tag)
+        c.showPage()
+    c.save()
+
+
+def test_a_cover_drawn_as_coloured_fields_is_one_picture(tmp_path):
+    """ADR-119: a cover with no picture in it, two tinted fields under the whole page and
+    the title set as text, was read as headings and paragraphs. The ground tells it."""
+    from pubify import frontmatter
+
+    def first_page(name, fills, words=0):
+        pdf = tmp_path / f"{name}.pdf"
+        _drawn_first_page(pdf, fills, words)
+        convert(pdf, tmp_path / name, tables="native", stop_after_ir=True)
+        ir = json.loads((tmp_path / name / "ir.json").read_text(encoding="utf-8"))
+        return pdf, [b for b in ir["blocks"] if b["source_spans"][0]["page_index"] == 0 and b["kind"] != "page_artifact"]
+
+    whole = [(0.3, 0, 300, 596, 542), (0.7, 0, 0, 596, 420)]  # two fields that overlap, as on the book's cover
+    pdf, blocks = first_page("drawn", whole)
+    assert frontmatter.drawn_ground(pdf, 0) == 1.0 and frontmatter.drawn_ground(pdf, 1) == 0.0
+    assert [b["kind"] for b in blocks] == ["figure"] and "cover_page" in blocks[0]["provenance"]["transforms"]
+    assert "Kubernetes in Practice" in blocks[0]["content"]["alt"] and "A. Writer" in blocks[0]["content"]["alt"]
+    # what is no cover: a title page on paper (white is no ground), a band of colour over
+    # a part of the page, a page of text on a tinted ground
+    pdf, blocks = first_page("paper", [(1.0, 0, 0, 596, 842)])
+    assert frontmatter.drawn_ground(pdf, 0) == 0.0 and all(b["kind"] != "figure" for b in blocks)
+    pdf, blocks = first_page("band", [(0.3, 0, 560, 596, 282)])
+    assert 0.2 < frontmatter.drawn_ground(pdf, 0) < 0.5 and not any("cover_page" in b["provenance"]["transforms"] for b in blocks)
+    pdf, blocks = first_page("tinted-text", [(0.9, 0, 0, 596, 842)], words=12)
+    assert frontmatter.drawn_ground(pdf, 0) == 1.0 and not any("cover_page" in b["provenance"]["transforms"] for b in blocks)
+
+
+def test_text_in_a_tinted_box_is_written_as_an_aside(tmp_path):
+    """ADR-122: a warning set on a grey field came out as one more paragraph. The box is
+    read off the page; a title bar (one line on a band) and white paper are no boxes."""
+    import zipfile
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    pdf = tmp_path / "boxed.pdf"
+    c = canvas.Canvas(str(pdf), pagesize=A4, invariant=1)
+    _para(c, 780, "Before")
+    c.setFillGray(0.9)
+    c.rect(55, 615, 490, 60, stroke=0, fill=1)   # a note of three lines on a grey field
+    c.rect(55, 480, 490, 24, stroke=0, fill=1)   # a title on a band: one line
+    c.setFillGray(1.0)
+    c.rect(55, 380, 490, 60, stroke=0, fill=1)   # white on white: nothing to see
+    c.setFillGray(0.0)
+    _para(c, 655, "WARNING")
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(60, 487, "A title set on a band of colour")
+    _para(c, 420, "Plain")
+    _para(c, 300, "After")
+    c.showPage()
+    c.save()
+    out = tmp_path / "b"
+    convert(pdf, out, tables="native", epubcheck=False)
+    ir = json.loads((out / "content.json").read_text(encoding="utf-8"))["ir"]
+    boxed = [b for b in ir["blocks"] if b["content"].get("aside")]
+    assert boxed and all(b["content"]["text"].startswith("WARNING") for b in boxed)
+    assert {b["content"]["aside"] for b in boxed} == {"p0-a1"}
+    with zipfile.ZipFile(next(out.glob("*.epub"))) as z:
+        body = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xhtml") and "nav" not in n)
+        css = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".css"))
+    asides = re.findall(r'<aside class="boxed">(.*?)</aside>', body, re.S)
+    assert len(asides) == 1 and "WARNING" in asides[0] and "Before" not in asides[0] and "After" not in asides[0]
+    assert "A title set on a band" in body and "A title set on a band" not in asides[0] and "Plain" not in asides[0]
+    assert "aside.boxed {" in css
 
 
 # ----------------------------------------------------------------------------- running headers
@@ -433,3 +524,102 @@ def test_a_part_that_runs_into_another_figure_stays_out():
 
 def _box_of(b):
     return b["source_spans"][0]["bbox"]
+
+
+# ----------------------------------------------------------------------------- ADR-123
+
+
+def test_a_book_with_captions_over_its_figures_is_told_by_its_figures():
+    def pair(n, cap_y, fig_y):
+        cap = _b(f"c{n}", "caption", f"Figure 1-{n} A drawing", (60, cap_y, 300, cap_y + 9))
+        cap["content"]["target_block_id"] = f"f{n}"
+        cap["source_spans"][0]["page_index"] = n
+        fig = _b(f"f{n}", "figure", "", (60, fig_y, 400, fig_y + 120))
+        fig["source_spans"][0]["page_index"] = n
+        return [cap, fig]
+
+    over = [b for n in range(3) for b in pair(n, 100, 115)]
+    under = [b for n in range(3) for b in pair(n, 240, 115)]
+    assert figures.captions_above({"blocks": over})
+    assert not figures.captions_above({"blocks": under})
+    assert not figures.captions_above({"blocks": over[:4]})  # two figures say nothing of a book
+    assert not figures.captions_above({"blocks": over + pair(3, 240, 115)})  # one in four the other way
+
+
+def test_the_drawing_under_a_caption_set_over_it_is_one_figure(tmp_path, monkeypatch):
+    """ADR-123: bars that never touch, a label in each and notes at their side, under the
+    figure's caption. No figure was made and the labels came out as paragraphs."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    pdf = tmp_path / "bars.pdf"
+    c = canvas.Canvas(str(pdf), pagesize=A4, invariant=1)
+    _para(c, 780, "Before")
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(60, 700, "Figure 1-2 Who looks after which layer")
+    for k in range(5):
+        c.setFillGray(0.6)
+        c.rect(60, 660 - 28 * k, 185, 22, stroke=0, fill=1)
+        c.setFillGray(0.0)
+        c.setFont("Helvetica", 8)
+        c.drawString(125, 667 - 28 * k, f"Layer {k}")
+    for y0, y1 in ((660, 682), (548, 654)):               # a brace beside the bars each team keeps
+        brace = c.beginPath()
+        brace.moveTo(250, y1)
+        brace.curveTo(262, y1, 250, (y0 + y1) / 2, 262, (y0 + y1) / 2)
+        brace.curveTo(250, (y0 + y1) / 2, 262, y0, 250, y0)
+        c.drawPath(brace, stroke=1, fill=0)
+    c.drawString(268, 667, "Kept by the app team")       # on the first bar's baseline, far from its label
+    c.drawString(268, 598, "Kept by the platform team")
+    _para(c, 480, "After")
+    c.showPage()
+    c.save()
+
+    ir = extract(pdf)["ir"]
+    assert figures.under_captions(ir, pdf) == 0  # nothing says this book sets captions over figures
+    monkeypatch.setattr(figures, "captions_above", lambda ir: True)
+    assert figures.under_captions(ir, pdf) == 1
+    blocks = [b for b in ir["blocks"] if b["kind"] != "page_artifact"]
+    figs = [b for b in blocks if b["kind"] == "figure"]
+    assert len(figs) == 1
+    x0, y0, x1, y1 = figs[0]["source_spans"][0]["bbox"]
+    assert x0 <= 61 and x1 >= 355 and y1 - y0 >= 130            # the bars and the notes at their side
+    for word in ("Layer 0", "Layer 4", "app team", "platform team"):
+        assert word in figs[0]["content"]["alt"]
+    texts = [b["content"].get("text", "") for b in blocks if b["kind"] != "figure"]
+    assert not any("Layer" in t or "Kept by" in t for t in texts)
+    assert any(t.startswith("Before") for t in texts) and any(t.startswith("After") for t in texts)
+    caption = next(b for b in blocks if b["kind"] == "caption")
+    assert caption["content"]["target_block_id"] == figs[0]["id"]
+    assert blocks.index(caption) < blocks.index(figs[0])
+    assert figures.under_captions(ir, pdf) == 0  # the figure is the whole drawing now
+
+
+def test_a_title_page_that_is_mostly_picture_is_one_picture_of_the_page():
+    """ADR-123: the art of a title page cut in two where the words stand, and the words
+    after it, took three screens. The leaf is shown as the page."""
+    from pubify import frontmatter
+
+    def blk(bid, kind, page, box, text=""):
+        key = "alt" if kind == "figure" else "text"
+        return {"id": bid, "kind": kind, "content": {key: text}, "links": {},
+                "provenance": {"engine": "native", "engine_version": "1", "transforms": []},
+                "source_spans": [{"page_index": page, "bbox": list(box), "order": 0}]}
+
+    def book(right_edge):
+        blocks = [blk("a1", "paragraph", 0, (60, 300, 300, 312), "Half title"),
+                  blk("t1", "figure", 1, (0, 0, 70, 700), ""), blk("t2", "figure", 1, (180, 0, right_edge, 700), "Kubernetes"),
+                  blk("t3", "paragraph", 1, (60, 60, 170, 80), "A. Writer"),
+                  blk("h1", "heading", 2, (60, 60, 300, 80), "Chapter 1"), blk("p1", "paragraph", 2, (60, 100, 440, 400), "Body " * 80)]
+        return {"pages": [{"page_index": p, "canonical_width": 500.0, "canonical_height": 700.0} for p in range(3)], "blocks": blocks,
+                "sections": [{"id": "sec-front", "block_ids": ["a1", "t1", "t2", "t3"]}, {"id": "sec-0001", "block_ids": ["h1", "p1"]}]}
+
+    ir = book(500)
+    assert frontmatter.picture_leaves(ir) == [1]
+    assert [b["id"] for b in ir["blocks"]] == ["a1", "p1-leaf", "h1", "p1"]
+    leaf = ir["blocks"][1]
+    assert leaf["source_spans"][0]["bbox"] == [0.0, 0.0, 500.0, 700.0] and leaf["provenance"]["transforms"] == ["leaf_page"]
+    assert leaf["content"]["alt"] == "Kubernetes A. Writer"
+    assert ir["sections"][0]["block_ids"] == ["a1", "p1-leaf"]
+    small = book(260)                                   # pictures under a quarter of the page: a leaf of words
+    assert frontmatter.picture_leaves(small) == [] and len(small["blocks"]) == 6

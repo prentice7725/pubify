@@ -1283,8 +1283,33 @@ def _open_box_on(pdf, pi: int, side: str, body_hint: float | None) -> bool:
     return side in _command_boxes(lines, h, r0 - l0, body_hint)[0]
 
 
+def _tinted(page, box, tol: float = 1.5) -> bool:
+    """Whether the rectangle drawn at box shows: a border, or a fill that is not paper white."""
+    crop = crop_box(page)
+    for obj in page.get_objects(max_depth=3):
+        if obj.type != pdfium_c.FPDF_PAGEOBJ_PATH:
+            continue
+        if any(abs(a - b) > tol for a, b in zip(_clip(_path_bounds(obj), crop), box)):
+            continue
+        fill, stroke = ctypes.c_int(0), ctypes.c_int(0)
+        pdfium_c.FPDFPath_GetDrawMode(obj.raw, ctypes.byref(fill), ctypes.byref(stroke))
+        if stroke.value:
+            return True
+        rgba = [ctypes.c_uint(0) for _ in range(4)]
+        if (fill.value and pdfium_c.FPDFPageObj_GetFillColor(obj.raw, *(ctypes.byref(c) for c in rgba))
+                and rgba[3].value and not all(c.value >= 250 for c in rgba[:3])):
+            return True
+    return False
+
+
+ASIDE_WIDTH = 0.4   # of the page: a box of running text is at least this wide
+ASIDE_HEIGHT = 0.7  # of the page: a taller box is the page's ground, not a note on it
+ASIDE_LINE = 0.6    # of the box: a line of its text reaches this far across it (a shape with a label does not)
+
+
 def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, body_hint: float | None = None,
-                   scan_pictures: list[tuple] | None = None, scan_rules: tuple[list, list] | None = None) -> list[Region]:
+                   scan_pictures: list[tuple] | None = None, scan_rules: tuple[list, list] | None = None,
+                   asides: list | None = None) -> list[Region]:
     l0, b0, r0, t0 = crop_box(page)
     pw, ph = r0 - l0, t0 - b0
     page_area = pw * ph
@@ -1499,6 +1524,20 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         for rg in regions:
             if rg.kind == "code":
                 rg.extra["highlight"] = {i for i, ln in enumerate(rg.lines) if any(_center_in(hb, ln.box) for hb in highlights)}
+
+    # A drawn box around running text (a tinted note, a warning) is an aside (ADR-122):
+    # its box is handed back, and the text blocks in it are marked when they are made.
+    if asides is not None:
+        for rc in rects:
+            box = rc[:4]
+            w, hh = box[2] - box[0], box[3] - box[1]
+            if rc in used_rects or w < ASIDE_WIDTH * pw or hh > ASIDE_HEIGHT * ph or tuple(box) in asides:
+                continue
+            inside = [ln for ln in lines if _center_in(box, ln.box)]
+            # one line on a band is a title bar, not a note
+            if (len(inside) >= 2 and any(ln.box[2] - ln.box[0] >= ASIDE_LINE * w for ln in inside)
+                    and _tinted(page, box)):
+                asides.append(tuple(box))
 
     # Rectangles not used as code containers become table borders or figure parts.
     for rc in rects:
@@ -2340,7 +2379,9 @@ def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: flo
                     scan_pictures = [tuple(crop)] if unreadable and read is None else read_pictures if read is not None else None
                     # the size of a line that was read is taken from its box in the page picture and
                     # is not the size the text layer gives: such a page is measured by itself (ADR-091)
-                    regions = _classify_page(page, lines, issues, pi, None if read is not None else body_hint, scan_pictures=scan_pictures, scan_rules=read_rules)
+                    boxes: list = []
+                    regions = _classify_page(page, lines, issues, pi, None if read is not None else body_hint, scan_pictures=scan_pictures, scan_rules=read_rules,
+                                             asides=boxes)
                     _cap_link(regions)
                     regions = _xy_order(regions)
                     assigned = sum(len(ln.chars) for rg in regions for ln in rg.lines)
@@ -2350,6 +2391,10 @@ def extract(pdf_path: Path | str, pages: list[int] | None = None, body_hint: flo
                     # page range is extracted; review overrides rely on that.
                     ids = {id(rg): f"p{pi}-b{k:04d}" for k, rg in enumerate(regions, 1)}
                     page_blocks = [_to_block(rg, ids, pi, m) for rg in regions]
+                    for k, box in enumerate(sorted(boxes, key=lambda b_: -b_[3]), 1):
+                        for rg, blk in zip(regions, page_blocks):
+                            if rg.kind in ("paragraph", "list", "heading") and _center_in(box, rg.box):
+                                blk["content"]["aside"] = f"p{pi}-a{k}"
                     if read is not None:
                         for blk in page_blocks:
                             blk["provenance"]["transforms"].append("ocr")

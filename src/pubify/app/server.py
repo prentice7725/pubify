@@ -9,6 +9,7 @@ ever comes from a request; books are addressed by an id made from the PDF's hash
 * ``GET /read/<id>``                 the phone viewer of the book's EPUB (ADR-106)
 * ``GET /api/books/<id>/reading``    what the viewer shows: documents in order, contents, source pages
 * ``GET /book/<id>/<member>``        a file of the EPUB (no script runs in it)
+* ``GET /api/books/<id>/source/<n>.jpg``  page ``n`` of the book's PDF, shown beside the viewer's screen (ADR-121)
 * ``POST /api/upload``               the PDF as the raw body, its name in ``X-File-Name`` (token)
 * ``POST /api/books/<id>/convert``   queue a conversion: profile, tables, ocr, force (token)
 * ``POST /api/books/<id>/review``    start a review server for the book; its URL (token)
@@ -47,6 +48,8 @@ _EPUB = re.compile(rf"^/api/books/{_ID}/epub$")
 _READ = re.compile(rf"^/read/{_ID}$")
 _READING = re.compile(rf"^/api/books/{_ID}/reading$")
 _MEMBER = re.compile(rf"^/book/{_ID}/(.+)$")
+_SOURCE = re.compile(rf"^/api/books/{_ID}/source/(\d{{1,5}})\.jpg$")
+SOURCE_WIDTH = 1100  # pixels: a source page shown beside the phone screen (ADR-121)
 _LOG = re.compile(rf"^/api/books/{_ID}/log$")
 _CONVERT = re.compile(rf"^/api/books/{_ID}/convert$")
 _REVIEW = re.compile(rf"^/api/books/{_ID}/review$")
@@ -95,6 +98,7 @@ class Library:
         self.jobs: dict[str, dict] = {}  # id -> {"state": queued|running|failed, ...}
         self.queue: queue.Queue[str] = queue.Queue()
         self.reviews: dict[str, str] = {}
+        self.sources: dict[tuple[str, int], bytes] = {}  # (id, page) -> the source page as shown in the viewer
         self.review_errors: dict[str, str] = {}  # id -> why the last model review stopped
         self.cancels: dict[str, threading.Event] = {}  # id -> set to stop the model review that runs
         self.echo = None  # gets the lines of a conversion's log (``serve`` prints them)
@@ -115,6 +119,34 @@ class Library:
     def pdf(self, book_id: str) -> Path:
         d = self._dir(book_id)
         return d / self._meta(d)["file"]
+
+    def source_page(self, book_id: str, index: int) -> bytes:
+        """Page ``index`` of the book's PDF as a JPEG, for the viewer to show beside the
+        EPUB (ADR-121). The last few are kept: turning back does not render again."""
+        import io
+
+        import pypdfium2 as pdfium
+
+        key = (book_id, index)
+        with self.lock:
+            if key in self.sources:
+                return self.sources[key]
+        pdf = pdfium.PdfDocument(str(self.pdf(book_id)))
+        try:
+            if not 0 <= index < len(pdf):
+                raise AppError("no such page")
+            page = pdf[index]
+            img = page.render(scale=min(3.0, SOURCE_WIDTH / max(1.0, page.get_width()))).to_pil().convert("RGB")
+        finally:
+            pdf.close()
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=82)
+        data = buf.getvalue()
+        with self.lock:
+            self.sources[key] = data
+            while len(self.sources) > 12:
+                self.sources.pop(next(iter(self.sources)))
+        return data
 
     def add(self, name: str, stream, length: int) -> str:
         """Store an uploaded PDF; the same PDF again gives the same book."""
@@ -311,11 +343,18 @@ class Library:
             job = self.jobs.get(book_id)
             if job is None or job.get("state") != "queued":
                 return  # cancelled while it waited
-            job.update(state="running", started=time.time())
-            if job.get("kind") == "review":
-                self.cancels[book_id] = threading.Event()
-        if job.get("kind") == "review":
+            review = job.get("kind") == "review"
+            if not review:
+                job.update(state="running", started=time.time())
+        if review:
+            # one review at a time: until its turn comes the job waits, and is shown and
+            # cancelled as one that waits (it has not begun, there is nothing to stop)
             with self.reviewing:
+                with self.lock:
+                    if self.jobs.get(book_id) is not job or job.get("state") != "queued":
+                        return  # cancelled while it waited for the review before it
+                    job.update(state="running", started=time.time())
+                    self.cancels[book_id] = threading.Event()
                 return self._run_model_review(book_id, job)
         log = progress.Log(self.root / book_id / LOG_NAME, echo=self.echo, label=self._meta(self.root / book_id)["name"])
 
@@ -551,6 +590,9 @@ def _handler(lib: Library, token: str, port_ref: list[int]):
                     body, ctype = reading.member(lib.epub(m.group(1))[0], unquote(m.group(2)))
                     # the book is shown, never run: no script, no request to anywhere else
                     return self._send(200, body, ctype, {"Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; img-src 'self' data:"})
+                m = _SOURCE.match(path)
+                if m:
+                    return self._send(200, lib.source_page(m.group(1), int(m.group(2))), "image/jpeg", {"Cache-Control": "private, max-age=600"})
                 m = _EPUB.match(path)
                 if m:
                     epub, name = lib.epub(m.group(1))

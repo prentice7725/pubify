@@ -79,12 +79,65 @@ def _page_text_blocks(ir: dict) -> dict[int, list[dict]]:
 # ----------------------------------------------------------------------------- cover
 
 
-def cover_page(ir: dict, outline_items: list[dict]) -> int | None:
+COVER_GROUND = 0.8      # of the page under drawn colour: the page is artwork, not a page of text
+COVER_SHAPE = 0.05      # of the page: a filled shape this large is part of the ground
+COVER_TEXT = 600        # characters: more than this on the page is a page to read
+_WHITE = 245            # a fill this light in every channel is paper, not artwork
+
+
+def drawn_ground(pdf: Path, page_index: int, cells: int = 24) -> float:
+    """The share of a page that lies under large shapes filled with a colour. A cover
+    drawn as vectors (tinted fields, the title set as text over them) holds no picture,
+    and its ground is what tells it from a page of text (ADR-119). White fills are left
+    out: some books paint the paper of every page."""
+    from pubify.engines.native import _clip, _path_bounds
+    from pubify.geometry import crop_box
+
+    doc = pdfium.PdfDocument(str(pdf))
+    try:
+        page = doc[page_index]
+        try:
+            crop = crop_box(page)
+            width, height = crop[2] - crop[0], crop[3] - crop[1]
+            if width <= 0 or height <= 0:
+                return 0.0
+            under = [[False] * cells for _ in range(cells)]
+            for obj in page.get_objects(max_depth=3):
+                if obj.type != pdfium_c.FPDF_PAGEOBJ_PATH:
+                    continue
+                fill, stroke = ctypes.c_int(0), ctypes.c_int(0)
+                pdfium_c.FPDFPath_GetDrawMode(obj.raw, ctypes.byref(fill), ctypes.byref(stroke))
+                if not fill.value:
+                    continue
+                l, b, r, t = _clip(_path_bounds(obj), crop)
+                if (r - l) * (t - b) < COVER_SHAPE * width * height:
+                    continue
+                rgba = [ctypes.c_uint(0) for _ in range(4)]
+                if not pdfium_c.FPDFPageObj_GetFillColor(obj.raw, *(ctypes.byref(c) for c in rgba)):
+                    continue
+                if rgba[3].value == 0 or all(c.value >= _WHITE for c in rgba[:3]):
+                    continue
+                for y in range(cells):
+                    cy = crop[1] + (y + 0.5) * height / cells
+                    if b <= cy <= t:
+                        for x in range(cells):
+                            if l <= crop[0] + (x + 0.5) * width / cells <= r:
+                                under[y][x] = True
+            return sum(map(sum, under)) / (cells * cells)
+        finally:
+            page.close()
+    finally:
+        doc.close()
+
+
+def cover_page(ir: dict, outline_items: list[dict], pdf: Path | None = None) -> int | None:
     """Turn the cover page into one full-page figure; return its page index or None.
 
     The cover is the page of an outline item titled "Cover"/"표지"/"表紙", else
-    page 0 when it holds a large picture (>= 40 % of the page) and no code or
-    table. A page that is already a single full-page figure is left alone.
+    page 0 when it holds no code or table and either a large picture (>= 40 % of the
+    page) or, with ``pdf`` given, a drawn ground: coloured shapes under most of the
+    page and little text (``drawn_ground``). A page that is already a single full-page
+    figure is left alone.
     """
     geo = {p["page_index"]: p for p in ir["pages"]}
     by_page = _page_text_blocks(ir)
@@ -103,8 +156,13 @@ def cover_page(ir: dict, outline_items: list[dict]) -> int | None:
 
     if len(blocks) == 1 and figs and frac(figs[0]) >= 0.9:
         return None
-    if not named and (not figs or max(frac(b) for b in figs) < 0.4 or any(b["kind"] in ("code", "table") for b in blocks)):
-        return None
+    if not named:
+        if any(b["kind"] in ("code", "table") for b in blocks):
+            return None
+        if not figs or max(frac(b) for b in figs) < 0.4:
+            letters = sum(len(b["content"].get("text") or "") for b in blocks)
+            if pdf is None or letters > COVER_TEXT or drawn_ground(pdf, pi) < COVER_GROUND:
+                return None
     texts = [b["content"].get("text") or b["content"].get("alt") or "" for b in blocks]
     alt = " ".join(t for t in texts if t).strip()[:300] or "cover"
     cover = {
@@ -118,6 +176,51 @@ def cover_page(ir: dict, outline_items: list[dict]) -> int | None:
     first = next(i for i, b in enumerate(ir["blocks"]) if b["id"] in gone)
     ir["blocks"] = [b for b in ir["blocks"][:first] if b["id"] not in gone] + [cover] + [b for b in ir["blocks"][first:] if b["id"] not in gone]
     return pi
+
+
+LEAF_PICTURE = 0.5  # of the page under pictures: a leaf of the front matter that is a picture
+
+
+def picture_leaves(ir: dict) -> list[int]:
+    """A leaf of the front matter that is mostly picture becomes one picture of the page.
+
+    A title page drawn like the cover (art across the page, the title and the authors set
+    over it) comes out of the engine as the art cut where the words stand, in two or
+    three pieces, and the words as paragraphs after them: three screens for one page.
+    A leaf (``xhtml.front_leaves``: a page of the front matter with a few words, none of
+    them running on) whose pictures cover LEAF_PICTURE of the page is shown as the page
+    itself, its words kept as the picture's alt text (ADR-123). Runs after the sections
+    are built; returns the page indexes.
+    """
+    from pubify.publish.xhtml import front_leaves
+
+    geo = {p["page_index"]: p for p in ir["pages"]}
+    done = []
+    for pi in sorted(front_leaves(ir)):
+        g = geo[pi]
+        area = g["canonical_width"] * g["canonical_height"]
+        blocks = [b for b in ir["blocks"] if b["kind"] != "page_artifact" and b["source_spans"][0]["page_index"] == pi]
+        figs = [b for b in blocks if b["kind"] == "figure"]
+        covered = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in (b["source_spans"][0]["bbox"] for b in figs))
+        if len(blocks) < 2 or not figs or covered < LEAF_PICTURE * area:
+            continue  # one picture is the leaf already; a leaf of words stays words
+        texts = [b["content"].get("alt" if b["kind"] == "figure" else "text") or "" for b in blocks]
+        leaf = {
+            "id": f"p{pi}-leaf", "kind": "figure",
+            "source_spans": [{"page_index": pi, "bbox": [0.0, 0.0, g["canonical_width"], g["canonical_height"]], "order": 0}],
+            "links": {}, "qa": {"status": "NOT_EVALUATED", "checks": []},
+            "provenance": {"engine": "native", "engine_version": blocks[0]["provenance"]["engine_version"], "transforms": ["leaf_page"]},
+            "content": {"asset_id": f"p{pi}-leaf-img", "origin": "mixed", "alt": " ".join(t for t in texts if t).strip()[:300] or "title page"},
+        }
+        gone = {b["id"] for b in blocks}
+        first = next(i for i, b in enumerate(ir["blocks"]) if b["id"] in gone)
+        ir["blocks"] = [b for b in ir["blocks"][:first] if b["id"] not in gone] + [leaf] + [b for b in ir["blocks"][first:] if b["id"] not in gone]
+        for sec in ir.get("sections", []):
+            if gone & set(sec["block_ids"]):
+                at = next(i for i, x in enumerate(sec["block_ids"]) if x in gone)
+                sec["block_ids"] = [x for x in sec["block_ids"][:at] if x not in gone] + [leaf["id"]] + [x for x in sec["block_ids"][at:] if x not in gone]
+        done.append(pi)
+    return done
 
 
 # ----------------------------------------------------------------------------- printed TOC

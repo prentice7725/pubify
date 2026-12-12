@@ -200,7 +200,8 @@
         "cover_page": {"type": ["integer", "null"]},
         "toc_pages": {"type": "array", "items": {"type": "integer"}},
         "toc_entries": {"type": "integer", "minimum": 0},
-        "toc_entries_linked": {"type": "integer", "minimum": 0}
+        "toc_entries_linked": {"type": "integer", "minimum": 0},
+        "picture_leaves": {"type": "array", "items": {"type": "integer"}, "description": "Front-matter leaves shown as one picture of the page (ADR-123)."}
       }
     },
     "tables_hybrid": {

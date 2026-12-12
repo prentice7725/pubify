@@ -202,6 +202,39 @@ class _Cropper:
         self.pdf.close()
 
 
+LEAF_TEXT = 200  # characters: a page of the front matter with no more than this is a leaf
+
+
+def front_leaves(ir: dict) -> set[int]:
+    """Pages of the front matter that stand alone in the book: a half title, a title
+    page, a dedication. They hold a few words (or a picture) on a page of their own, and
+    run together with the next page's text they read as its first lines (ADR-120).
+
+    A leaf is a page before the first section that holds no more than LEAF_TEXT
+    characters, all of them the front matter's: a page the first section begins on is
+    none, nor one that text runs on to or from, nor one with code, a table or a list (a
+    printed table of contents runs on). The cover
+    has its own rule (ADR-109)."""
+    sections = ir.get("sections", [])
+    front = next((s for s in sections if s["id"] == "sec-front"), None)
+    if front is None or len(sections) < 2:
+        return set()  # a book that is all front matter has no front matter to tell apart
+    ours = set(front["block_ids"])
+    letters: dict[int, int] = {}
+    for b in ir["blocks"]:
+        if b["kind"] == "page_artifact":
+            continue
+        pages = {s["page_index"] for s in b["source_spans"]}
+        plain = (b["id"] in ours and len(pages) == 1 and b["kind"] not in ("code", "table", "list")
+                 and "cover_page" not in b["provenance"]["transforms"])
+        n = len("".join((b["content"].get("text") or "").split())) if plain else LEAF_TEXT + 1
+        for pi in pages:
+            letters[pi] = letters.get(pi, 0) + n
+    first = min((b["source_spans"][0]["page_index"] for b in ir["blocks"] if b["id"] not in ours and b["kind"] != "page_artifact"),
+                default=None)
+    return {pi for pi, n in letters.items() if n <= LEAF_TEXT and (first is None or pi < first)}
+
+
 def render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None = None, blocks: list[dict] | None = None,
            emitted_pages: set[int] | None = None, cropper: "_Cropper | None" = None,
            heading_levels: dict[str, int] | None = None, lang: str | None = None) -> Rendered:
@@ -242,6 +275,9 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
     labels = {p["page_index"]: p.get("printed_page_label") for p in ir["pages"]}
     page_area = {p["page_index"]: p["canonical_width"] * p["canonical_height"] for p in ir["pages"]}
 
+    leaves = front_leaves(ir)
+    in_leaf = False
+    in_aside: str | None = None  # the drawn box the blocks being written stand in (ADR-122)
     out = Rendered(body="")
     parts: list[str] = []
     own_cropper = cropper is None
@@ -258,6 +294,16 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                 if in_list:
                     parts.append("</ul>")
                     in_list = False
+                if in_aside:
+                    parts.append("</aside>")
+                    in_aside = None
+                if in_leaf:
+                    parts.append("</div>")
+                    in_leaf = False
+                if current_page in leaves:
+                    # the page marker goes inside: it turns the page with the leaf
+                    parts.append('<div class="leaf">')
+                    in_leaf = True
                 if current_page not in emitted_pages:
                     emitted_pages.add(current_page)
                     pid = f"page-{current_page}"
@@ -271,6 +317,16 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
             if in_list and list_cls != in_list_cls:
                 parts.append("</ul>")
                 in_list = False
+            aside = c.get("aside") if kind in ("paragraph", "list", "heading") else None
+            if aside != in_aside:
+                if in_list:
+                    parts.append("</ul>")
+                    in_list = False
+                if in_aside:
+                    parts.append("</aside>")
+                if aside:
+                    parts.append('<aside class="boxed">')
+                in_aside = aside
             if b["qa"]["status"] in ("REVIEW_REQUIRED", "FAIL"):
                 out.review_blocks.append(b["id"])
             src = f'data-source-page="{span["page_index"]}"'
@@ -325,6 +381,8 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                     cls = ' class="text-in-image"' if text_in_image else ""
                     if "cover_page" in b["provenance"]["transforms"]:
                         cls = ' class="cover"'
+                    elif "leaf_page" in b["provenance"]["transforms"]:
+                        cls = ' class="page"'
                     parts.append(f'<figure id="{bid}"{cls} {src}><img src="{name}" alt="{_esc(alt)}"/>{figcap}</figure>')
                 else:
                     parts.append(_table(b, bid, src, cap))
@@ -336,6 +394,10 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                 parts.append(f'<p id="{bid}"{cls} {src}>{_with_refs(c.get("text", ""), _refs(c))}</p>')
         if in_list:
             parts.append("</ul>")
+        if in_aside:
+            parts.append("</aside>")
+        if in_leaf:
+            parts.append("</div>")
     finally:
         if own_cropper:
             cropper.close()

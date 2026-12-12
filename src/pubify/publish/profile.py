@@ -159,4 +159,16 @@ li.toc-entry a { text-decoration: none; }
 span.toc-page { color: #777; font-size: 0.85em; margin-left: 0.6em; white-space: nowrap; }
 figure.cover { break-after: page; page-break-after: always; }  /* the cover has its page to itself (ADR-109) */
 figure.cover img { max-height: 95vh; }
+figure.page img { max-height: 95vh; }  /* a title page shown as the page itself (ADR-123) */
+/* a leaf of the front matter (half title, title page, dedication) has its page to itself (ADR-120) */
+/* text the book sets in a drawn box (a note, a warning): told from the text around it (ADR-122) */
+aside.boxed { margin: 0.9em 0; padding: 0.5em 0.8em; background: #f0f0f0; border-left: 0.25em solid #9a9a9a;
+              -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+aside.boxed > p { orphans: 2; widows: 2; }
+aside.boxed > :first-child { margin-top: 0; }
+aside.boxed > :last-child { margin-bottom: 0; }
+/* a printed table of contents starts a page; its later pages (a list each) run on (ADR-122) */
+ul.printed-toc { break-before: page; page-break-before: always; }
+ul.printed-toc ~ ul.printed-toc { break-before: auto; page-break-before: auto; }
+div.leaf { break-before: page; page-break-before: always; break-after: page; page-break-after: always; }
 """

@@ -55,6 +55,41 @@ def _ir(sections, blocks):
     return {"sections": sections, "blocks": blocks}
 
 
+def _on(bid, page, kind="paragraph", n=10, pages=None, transforms=()):
+    spans = [{"page_index": pi, "bbox": [0, 0, 1, 1]} for pi in (pages or [page])]
+    return {"id": bid, "kind": kind, "content": {"text": "x" * n}, "source_spans": spans,
+            "provenance": {"transforms": list(transforms)}, "qa": {"status": "PASS"}}
+
+
+def test_a_leaf_of_the_front_matter_has_its_page_to_itself(synthetic_dir):
+    """ADR-120: the half title ran on into the copyright page under it. A page before the
+    first section that holds a few words of its own starts a page and ends one."""
+    from pubify.publish import xhtml
+
+    blocks = [_on("cover", 0, "figure", 0, transforms=["cover_page"]),
+              _on("half", 1, n=30),                                  # a half title: a leaf
+              _on("rights", 2, n=900),                               # the copyright page: text to read
+              _on("title", 3, "heading", 30), _on("art", 3, "figure", 0),  # the title page with its ornament: a leaf
+              _on("pre1", 4, n=600, pages=[4, 5]), _on("pre2", 5, n=40),   # a preface that ends on a short page: no leaf
+              _on("toc", 6, "list", 60),                             # the end of a printed table of contents: no leaf
+              _on("motto", 7, n=80), _on("ch", 7, "heading", 20),    # the page the first chapter begins on: no leaf
+              _on("body", 8, n=50)]                                  # a short page of the body: no leaf
+    secs = [{"id": "sec-front", "level": 0, "title": "", "block_ids": [b["id"] for b in blocks[:9]]},
+            {"id": "s1", "level": 1, "title": "One", "block_ids": ["ch", "body"]}]
+    ir = {"sections": secs, "blocks": blocks,
+          "pages": [{"page_index": i, "printed_page_label": None, "canonical_width": 400, "canonical_height": 600} for i in range(9)]}
+    assert xhtml.front_leaves(ir) == {1, 3}
+    assert xhtml.front_leaves({**ir, "sections": secs[:1]}) == set()  # a book with no sections: nothing to tell apart
+    front = [b for b in blocks if b["kind"] != "figure"][:7]
+    body = xhtml.render(ir, synthetic_dir / "text_mixed.pdf", blocks=front).body  # no pictures: the PDF is not read
+    leaves = re.findall(r'<div class="leaf">(.*?)</div>', body, re.S)
+    assert len(leaves) == 2 and 'id="page-1"' in leaves[0] and 'id="half"' in leaves[0]  # the page marker turns with the leaf
+    assert 'id="title"' in leaves[1] and 'id="rights"' not in "".join(leaves)
+    assert body.count("<div") == body.count("</div>")
+    css = P.css(P.DEFAULT)
+    assert "div.leaf { break-before: page; page-break-before: always; break-after: page; page-break-after: always; }" in css
+
+
 def test_heading_levels_follow_the_outline():
     blocks = [_blk("f1", "heading"), _blk("a", "heading"), _blk("a1"), _blk("a2", "heading"), _blk("b", "heading"), _blk("c", "heading"),
               _blk("c1", "heading"), _blk("d", "heading")]

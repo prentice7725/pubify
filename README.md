@@ -4,18 +4,19 @@ Turn the PDF of a technical book into a **reflowable EPUB 3** that reads well on
 
 Pubify runs on your own machine. It extracts the text layer of a PDF, rebuilds headings, paragraphs, lists, code, tables, figures, footnotes and the table of contents, and writes an EPUB 3 together with a QA report: what was checked, what passed, and which pages a person should look at.
 
-> **Status: alpha.** It has been developed against about twenty Korean, Japanese and English books, technical books first. Expect wrong guesses on layouts it has not seen. Bug reports with page descriptions are very welcome, see [Reporting problems](#reporting-problems).
+> **Status: alpha.** It has been developed against about forty Korean, Japanese and English books, technical books first. Expect wrong guesses on layouts it has not seen. Bug reports with page descriptions are very welcome, see [Reporting problems](#reporting-problems).
 
 한국어 안내: [docs/README.ko.md](docs/README.ko.md)
 
 ## What it does
 
-- **Code stays code.** Monospaced listings become code blocks, line by line, with their indentation; long lines wrap inside their indent and copy out exactly as printed.
+- **Code stays code.** Monospaced listings become code blocks, line by line, with their indentation; long lines wrap inside their indent and copy out exactly as printed. A listing cut by a page break is joined when the page says so (the rules or the box around it, an open bracket at the page end); where it does not, the two parts stay apart and are marked for a review. Line numbers, callout marks and a language badge over a listing are taken out of the code and kept beside it.
+- **It looks at how the book is set first.** Before the rules run, the converter counts the habits of the book: are listings set between rules, in tinted boxes, under a badge that names the language? A rule that is safe in one book is a guess in another, so the rules that depend on a habit ask for it. What was counted is in the QA report, and you can overrule it for one book in a small file beside it.
 - **Tables, figures and formulas.** Ruled tables become HTML tables (Docling can be added for hard ones). Diagrams drawn as vectors and photos become images cut from the page. Formulas set on their own become images with alt text.
 - **Footnotes are linked** to their references, both ways (EPUB 3 `noteref` / `footnote`).
 - **Structure.** Chapters from the PDF bookmarks or, without them, from the printed table of contents; running heads and folios are dropped; paragraphs cut by a page break are joined.
 - **Korean, Japanese and English** are all first-class, including raised glosses (`도커Docker`), hyphenation at line ends and fonts with private-use characters (a per-book character map can fix those).
-- **QA you can read.** Every conversion runs EPUBCheck (when installed), a round trip from the book's content back to the EPUB, and a preservation check: text or graphics of the PDF that the book does not show, running heads kept as text, contents links that land on the wrong page. A local review page shows each source page next to its blocks; corrections are saved as JSON and the book is rebuilt.
+- **QA you can read.** Every conversion runs EPUBCheck (when installed), a round trip from the book's content back to the EPUB, and a preservation check: text or graphics of the PDF that the book does not show, characters a code block was read with and does not show, running heads kept as text, contents links that land on the wrong page. A local review page shows each source page next to its blocks; corrections are saved as JSON and the book is rebuilt.
 
 ## Install
 
@@ -64,11 +65,14 @@ Pages are counted from 1, as a PDF viewer does: `--pages 1-20,35`. The exit code
 pubify convert-batch books/ --out-dir out --resume   # many books; one failure does not stop the rest
 pubify check book.techbook --pdf book.pdf             # the preservation check again
 pubify review book.techbook --pdf book.pdf            # review and correct in the browser (127.0.0.1 only)
+pubify conventions show book.techbook book.pdf        # how the book is set, as the converter counted it
 pubify tier books/                                    # which books suit reflowing at all
 pubify reader-check book.techbook                     # what does not fit a phone screen (needs Playwright, below)
 ```
 
 `pubify reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
+
+The habits `pubify conventions show` prints (`listing_rules`, `listing_boxes`, `listing_badges`) are also in `qa-report.json` under `conventions`, each with the counts behind it. To overrule one, write it in `book.techbook.conventions.json` beside the book's folder, for example `{"listing_badges": "none"}`, and convert again. `pubify conventions ask` shows a model pictures of sample pages for the habits counting left open and keeps its answers in the same file (it needs Claude Code, like the model review below).
 
 `pubify app` converts two books at a time (`--jobs N`). Docling runs on the graphics card when its environment has a PyTorch built for it (install that yourself; more than twice as fast on books with many tables), and on the CPU otherwise or when `TECHBOOK_DOCLING_DEVICE=cpu` (or `docling_device` in the config) is set. The pages of a long book are read by several worker processes (`TECHBOOK_PAGE_JOBS` sets how many; 1 reads them in order). While it converts, `pubify convert` prints the stage it is in and the pages done (`--quiet` turns that off, `--log FILE` also writes it to a file); in `pubify app` the card of a book shows the same, and its "로그" link opens the log of the last conversion.
 
@@ -106,9 +110,12 @@ Please do not attach a book you do not own the rights to. Describe the page inst
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): engines, the intermediate representation (Book IR), QA and publishing.
 - [docs/DECISIONS.md](docs/DECISIONS.md): every rule and why, with the pages that motivated it (books are named by code, such as `KO-GO`).
+- [docs/RULES_AND_REVIEW.md](docs/RULES_AND_REVIEW.md): which defects the converter's rules fix and which are left to the model review, the habits of a book that are counted, and where each kind of change is recorded (in Korean).
 - `schemas/`: the JSON Schemas of every file the tool reads or writes.
 
 Development: `uv sync` then `uv run pytest -q`. Tests use only synthetic PDFs made by the test suite itself.
+
+After changing a rule, compare your own books before and after: `uv run python -m pubify.tools.quickcheck snap before.json *.pdf`, change the code, `snap after.json`, then `diff before.json after.json`. It lists the pages whose blocks changed and counts what the rules did to the code (listings joined, left in doubt, badges lifted); it fails when more characters of code are read and not shown. Snapshots hold book text: keep them out of git.
 
 ## License
 

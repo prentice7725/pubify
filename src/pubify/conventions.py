@@ -35,6 +35,8 @@ FAR_ROOM = (3.0, 30.0)  # a box runs on past its text: this many times the usual
 LISTING_BADGES = ("badged", "none", "unknown")
 BADGE_REPEATS = 5      # listings that begin with the same lone word, for the word to be a badge
 BADGED_SHARE = 0.3     # of the book's listings, the share that begins with a badge
+BADGE_SIZE = 0.1        # a badge is set this much smaller or larger than the code under it, at least
+BADGE_OPENS_CODE = 0.5  # of the listings a word heads, the share whose next line is set deeper: the word is code
 ALLOWED = {"listing_rules": LISTING_RULES, "listing_boxes": LISTING_BOXES, "listing_badges": LISTING_BADGES}
 DECIDED_BY = "decided_by"  # in the file: who set each value (a model's answers; a person's have no entry)
 UNDECIDED = ("mixed", "unknown")
@@ -84,9 +86,9 @@ def load_given(out_dir: Path) -> dict:
 
 
 def _ruled(block: dict, side: str) -> bool:
-    from pubify.engines.native import LISTING_RULED
+    from pubify.engines.native import listing_ruled
 
-    return any(e.get("detail") == LISTING_RULED[side] for e in block["content"].get("normalization_log", []))
+    return listing_ruled(block, side)
 
 
 def _listing_rules(ir: dict) -> dict:
@@ -149,26 +151,63 @@ def _listing_boxes(ir: dict) -> dict:
 _BADGE = re.compile(r"[A-Za-z][A-Za-z+#.]{0,14}")
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
 def _listing_badges(ir: dict) -> dict:
     """Does the book head its listings with a badge that names the language ("Kotlin"
     in a small tag over the first line)? The text layer gives the badge as the first
     line of the code. Counted: a lone word that opens many listings of two lines or
-    more, where such words open a good share of the book's listings (ADR-116)."""
+    more, where such words open a good share of the book's listings (ADR-116).
+
+    A lone word that opens many listings may also be the code itself ("SELECT" over its
+    columns, "BEGIN" over a transaction), and lifting it would take a line out of the
+    code. Three counts tell such a word from a badge (ADR-117): the word is set in the
+    type size of the code under it (where the block says how it is set, ``layout``),
+    the line under it is set deeper than the word (the word opens a statement that the
+    line continues), or the word is written in the code elsewhere more often than it
+    stands as a label."""
     from collections import Counter
 
     code = [b for b in ir["blocks"] if b["kind"] == "code"]
-    heads = Counter()
+    heads, deeper, labels, sized, same_size = Counter(), Counter(), Counter(), Counter(), Counter()
     for b in code:
-        first, _, rest = b["content"]["logical_text"].partition("\n")
-        if rest.strip() and _BADGE.fullmatch(first.strip()):
-            heads[first.strip()] += 1
-    words = sorted(w for w, n in heads.items() if n >= BADGE_REPEATS)
+        lines = b["content"]["logical_text"].split("\n")[:-1]
+        for i, ln in enumerate(lines):
+            word = ln.strip()
+            under = next((x for x in lines[i + 1:] if x.strip()), None)
+            if not _BADGE.fullmatch(word) or under is None:
+                continue
+            # where a badge stands: the first line, or after an empty line and right over a line of code
+            if i and (lines[i - 1].strip() or not lines[i + 1].strip()):
+                continue
+            labels[word] += 1
+            if i == 0:
+                heads[word] += 1
+                deeper[word] += _indent(under) > _indent(ln)
+                size = (b["content"].get("layout") or {}).get("first_line_size")
+                if size is not None:
+                    sized[word] += 1
+                    same_size[word] += abs(size - 1) < BADGE_SIZE
+    often = sorted(w for w, n in heads.items() if n >= BADGE_REPEATS)
+    written = Counter()
+    if often:
+        tokens = re.compile(r"(?<![\w+#.])(?:" + "|".join(re.escape(w) for w in often) + r")(?![\w+#.])")
+        for b in code:
+            written.update(tokens.findall(b["content"]["logical_text"]))
+    refused = {w: {"heads": heads[w], "line_under_set_deeper": deeper[w], "elsewhere_in_code": written[w] - labels[w],
+                   **({"set_in_the_size_of_the_code": same_size[w]} if sized[w] else {})} for w in often
+               if deeper[w] > BADGE_OPENS_CODE * heads[w] or written[w] - labels[w] > labels[w] or same_size[w] > BADGE_OPENS_CODE * sized[w]}
+    words = [w for w in often if w not in refused]
     badged = sum(heads[w] for w in words)
     rec = {"value": "unknown", "source": "measured", "counts": {"listings": len(code), "begin_with_a_badge": badged}}
     if len(code) >= MIN_LISTINGS:
         rec["value"] = "badged" if badged >= BADGED_SHARE * len(code) else "none"
     if rec["value"] == "badged":
         rec["words"] = words
+    if refused:
+        rec["not_badges"] = refused
     return rec
 
 

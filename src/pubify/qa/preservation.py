@@ -8,6 +8,11 @@ the IR with the source page by page and report review hints (never failures):
   with a span on the page, inside the region of a figure or table of the page (it is
   in the picture), or in a page artifact (dropped on purpose). Text kept only in a
   figure's alt text, away from the figure, is missing.
+* ``preserve.code_dropped``: characters a code block was read with (``observed_text``)
+  that the book does not show in it: they are not in the code as written out
+  (``logical_text``), nor in what was taken out of it on purpose (line numbers and
+  callout marks, kept as annotations; a language badge, shown as the label). Whatever
+  rule took them out, a reader who copies the code does not get them (ADR-117).
 * ``preserve.graphic_uncovered``: a raster image or a cluster of drawn shapes (beyond
   rules and frames) that no figure, table or code region covers.
 * ``preserve.running_header``: a short text block at the page edge whose text repeats
@@ -30,7 +35,7 @@ import pypdfium2 as pdfium
 from pubify.engines import native
 from pubify.geometry import bbox_to_canonical, crop_box, user_to_canonical
 
-RULES = ("preserve.text_missing", "preserve.graphic_uncovered", "preserve.running_header",
+RULES = ("preserve.text_missing", "preserve.code_dropped", "preserve.graphic_uncovered", "preserve.running_header",
          "preserve.heading_repeats_title", "preserve.link_target")
 MIN_MISSING_CHARS = 5
 MAX_FINDINGS = 2000
@@ -105,6 +110,7 @@ def check(ir: dict, pdf: Path) -> dict:
     finally:
         doc.close()
     findings = _without_ornaments(findings)
+    findings += code_dropped(ir)
     findings += _running_headers(ir)
     findings += _repeated_titles(ir)
     findings += _links(ir, by_page)
@@ -153,6 +159,39 @@ def _text(page, pi: int, m, blocks: list[dict], pictures: list) -> list[dict]:
     return [{"rule": "preserve.text_missing", "page_index": pi, "count": missing,
              "message": f"{missing} character(s) of the page's text are not shown in the book" + (f" ({len(lost)} line(s) not found)" if lost else ""),
              **({"bbox": [round(v, 2) for v in box]} if box else {})}]
+
+
+# ----------------------------------------------------------------------------- code
+
+
+def _ink(s: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", s or "").split())
+
+
+def code_dropped(ir: dict) -> list[dict]:
+    """Code blocks that do not show every character they were read with. The page check
+    above counts a code block's ``observed_text`` as shown, so a rule that takes a line
+    out of ``logical_text`` passes it, and the round trip compares the EPUB with the
+    ``logical_text`` the rule left. This compares the two texts of the block itself.
+    A block whose text a person or a reviewer model set is not compared."""
+    out = []
+    for b in ir["blocks"]:
+        c = b["content"]
+        if b["kind"] != "code" or not c.get("observed_text"):
+            continue
+        if c.get("evidence_grade") in ("logical_reviewed", "byte_exact_source") or "model_fix" in b.get("provenance", {}).get("transforms", []):
+            continue
+        shown = Counter(_ink(c.get("logical_text", "") + (c.get("language") or "") + "".join(a.get("text", "") for a in c.get("annotations", []))))
+        lost = Counter(_ink(c["observed_text"])) - shown
+        n = sum(lost.values())
+        if not n:
+            continue
+        seen = Counter(_ink(c.get("logical_text", "")))
+        lines = [ln.strip() for ln in c["observed_text"].split("\n") if _ink(ln) and Counter(_ink(ln)) - seen]
+        sp = b["source_spans"][0]
+        out.append({"rule": "preserve.code_dropped", "page_index": sp["page_index"], "block_id": b["id"], "bbox": sp["bbox"], "count": n,
+                    "message": f"{n} character(s) read in this code are not in the code of the book" + (f": {lines[0][:40]!r}" if lines else "")})
+    return out
 
 
 # ----------------------------------------------------------------------------- graphics

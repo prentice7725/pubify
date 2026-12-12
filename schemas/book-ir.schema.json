@@ -218,6 +218,7 @@
         "text": {"type": "string"},
         "level": {"type": "integer", "minimum": 0},
         "list_marker": {"type": "string"},
+        "aside": {"type": "string", "description": "ADR-122: the drawn box (a tinted note, a warning) this text stands in, pN-aK. Blocks of one box are written as one aside."},
         "target_block_id": {"type": ["string", "null"], "description": "For captions/footnote refs."},
         "scripts": {
           "type": "array",

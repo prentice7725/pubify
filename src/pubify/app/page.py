@@ -219,7 +219,11 @@ function card(b) {
     };
     return btn;
   };
-  if (b.state === "queued") { st.textContent = "차례를 기다리는 중"; c.append(bar()); actions.append(stop("취소")); }
+  if (b.state === "queued") {
+    // a job that waits has not begun: no moving bar, no clock
+    st.textContent = b.kind === "review" ? "AI 검수 · 앞의 검수가 끝나기를 기다리는 중" : "차례를 기다리는 중";
+    actions.append(stop("취소"));
+  }
   else if (b.state === "running") {
     const pages = b.page_count ? `${b.page_count}쪽 · ` : "";
     st.dataset.started = b.started || now;
@@ -241,8 +245,8 @@ function card(b) {
     st.textContent = b.check_failed ? "변환됨 · 검사 실패가 있습니다" : `변환됨 · ${verdict[0]}`;
     st.className = "state " + (b.check_failed ? "bad" : verdict[1]);
     if (b.epub) actions.append(el("a", {class: "primary", href: `/api/books/${b.id}/epub`}, `EPUB 받기 (${mb(b.epub_size)})`));
-    if (b.epub) actions.append(el("a", {class: "button", href: `/read/${b.id}`, target: "_blank", rel: "noopener"}, "휴대폰 화면으로 보기"));
-    const review = el("button", {}, "원본과 나란히 보기");
+    if (b.epub) actions.append(el("a", {class: "button", href: `/read/${b.id}`, target: "_blank", rel: "noopener"}, "원본과 나란히 보기"));
+    const review = el("button", {title: "원본 쪽 위에 읽어 낸 블록을 겹쳐 보고 고칩니다"}, "블록 교정");
     review.onclick = async () => { try { const r = await post(`/api/books/${b.id}/review`); window.open(r.url, "_blank"); } catch (e) { notice(e.message); } };
     actions.append(review, again("다시 변환"));
     const claude = state.tools.find(t => t.tool === "Claude Code");
@@ -259,7 +263,7 @@ function card(b) {
     }
     if (b.model_review) {
       const m = b.model_review;
-      const rest = m.unresolved ? ` · 고치지 못한 문제 ${m.unresolved}건 (나란히 보기에서 확인)` : "";
+      const rest = m.unresolved ? ` · 고치지 못한 문제 ${m.unresolved}건 (블록 교정에서 확인)` : "";
       c.append(el("div", {class: "detail"}, `AI 검수: ${m.pages ? m.pages + "쪽을 보고 " : ""}교정 ${m.accepted}건 적용${m.rejected ? ` · ${m.rejected}건 거절` : ""}${m.withdrawn ? ` · 다시 확인해 ${m.withdrawn}건 되돌림` : ""}${rest}`));
     }
     if (b.whole_review) {
@@ -273,7 +277,7 @@ function card(b) {
     if (b.model_review_error === "cancelled") c.append(el("div", {class: "detail"}, "AI 검수를 취소했습니다. 책은 검수 전 그대로입니다."));
     else if (b.model_review_error) c.append(el("div", {class: "detail"}, `AI 검수를 마치지 못했습니다: ${b.model_review_error}`));
     if (b.corrections || b.corrections_held) {
-      const held = b.corrections_held ? ` · ${b.corrections_held}건은 블록이 달라져 적용하지 않음 (나란히 보기에서 확인)` : "";
+      const held = b.corrections_held ? ` · ${b.corrections_held}건은 블록이 달라져 적용하지 않음 (블록 교정에서 확인)` : "";
       c.append(el("div", {class: "detail"}, `고친 곳 ${b.corrections}건 적용${held}`));
     }
     if (b.pages && b.pages.length) {

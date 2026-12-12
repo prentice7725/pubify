@@ -772,6 +772,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     progress.report("structure")
     t = time.monotonic()
     diagrams = figures.assemble(ir, pdf)  # scattered diagrams become one figure (ADR-030)
+    diagrams += figures.under_captions(ir, pdf)  # the drawing under a caption set over it (ADR-123)
     timings["figures"] = round(time.monotonic() - t, 2)
     cleanup_stats = cleanup.merge_figures(ir)
     cleanup_stats["diagrams_assembled"] = diagrams
@@ -781,7 +782,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     outline_items = pre["document"]["outline"]["items"]
     # the cover becomes one picture before paragraphs are joined across pages: a line of
     # the cover joined to the next page would take that page's text into the cover (ADR-030)
-    cover_pi = frontmatter.cover_page(ir, outline_items)
+    cover_pi = frontmatter.cover_page(ir, outline_items, pdf)
     cleanup_stats["joined_across_pages"] = cleanup.join_across_pages(ir)
     cleanup_stats["code_joined_across_pages"] = cleanup.join_code_across_pages(ir)
     # how the book is set is counted before the rules that depend on it run (ADR-113)
@@ -808,6 +809,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
         except regions.RegionError as exc:
             raise OverrideError(str(exc)) from exc
     build_sections(ir, outline_items)
+    front["picture_leaves"] = frontmatter.picture_leaves(ir)  # a title page drawn like the cover (ADR-123)
     cleanup_stats.update(notes.link(ir, result.get("note_marks", [])))  # last: the text no longer changes
     cleanup_stats.update(xrefs.link(ir))
     cleanup_stats.update(scripts.link(ir, result.get("script_marks", [])))

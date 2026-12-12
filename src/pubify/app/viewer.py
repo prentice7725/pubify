@@ -4,7 +4,9 @@ external resources.
 
 The documents come straight from the EPUB (``/book/<id>/<member>``) and are laid out by
 the browser with the book's own stylesheet. The viewer adds only what a reading app adds:
-the screen size, the text size, the theme, and pages (CSS columns). __ID__ and __NAME__
+the screen size, the text size, the theme, and pages (CSS columns). Beside the screen
+it shows the page of the PDF that the text on the screen was read from (ADR-121): the
+blocks carry ``data-source-page``, the picture comes from ``/api/books/<id>/source/<n>.jpg``. __ID__ and __NAME__
 are filled in by the server. Every text from the server is put in with textContent.
 """
 
@@ -36,7 +38,12 @@ VIEWER_HTML = r"""<!doctype html>
   #toc button { display:block; width:100%; text-align:left; border:0; border-radius:0; padding:4px 12px; background:none; font-size:13px; }
   #toc button:hover { background:#f1f4f8; }
   #toc button.here { color:var(--accent); font-weight:600; }
-  #stage { flex:1; min-width:0; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; }
+  #stage { flex:1; min-width:0; display:flex; align-items:center; justify-content:center; gap:28px; padding:0 70px; overflow:hidden; position:relative; }
+  #source { flex:0 1 auto; min-width:0; max-width:52%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; }
+  #source[hidden] { display:none; }
+  #source img { display:block; min-height:0; max-width:100%; max-height:calc(100% - 60px); background:#fff; box-shadow:0 6px 20px rgba(0,0,0,.18); }
+  #srcbar { display:flex; gap:8px; align-items:center; color:var(--muted); font-size:13px; white-space:nowrap; }
+  #srcwhere { min-width:17em; text-align:center; font-variant-numeric:tabular-nums; }
   #phone { background:#16181b; border-radius:34px; padding:14px 10px; box-shadow:0 10px 30px rgba(0,0,0,.25); transform-origin:center center; flex:none; }
   #screen { background:#fff; border-radius:22px; overflow:hidden; display:flex; flex-direction:column; }
   #screen.dark { background:#111; } #screen.sepia { background:#f6efdc; }
@@ -45,7 +52,9 @@ VIEWER_HTML = r"""<!doctype html>
   #view { border:0; flex:1; min-height:0; width:100%; display:block; background:transparent; }
   .turn { position:absolute; top:50%; transform:translateY(-50%); font-size:22px; padding:10px 12px; border-radius:50%; }
   #prev { left:16px; } #next { right:16px; }
-  #where { color:var(--muted); font-size:13px; margin-left:auto; }
+  /* the place changes at every turn ("원본 8쪽", "원본 8–9쪽"): its room is kept, so the bar never wraps
+     differently from one page to the next and the screen under it stays where it is */
+  #where { color:var(--muted); font-size:13px; margin-left:auto; min-width:25em; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
   #docs { width:160px; }
 </style>
 </head>
@@ -63,6 +72,7 @@ VIEWER_HTML = r"""<!doctype html>
   <label>바탕 <select id="theme"><option value="light">밝게</option><option value="sepia">세피아</option><option value="dark">어둡게</option></select></label>
   <label>넘기기 <select id="mode"><option value="page">쪽 넘김</option><option value="scroll">스크롤</option></select></label>
   <label>원본 쪽 <input id="goto" type="number" min="1" step="1"><button id="go">이동</button></label>
+  <label><input id="showsrc" type="checkbox"> 원본 나란히</label>
   <input id="docs" type="range" min="0" value="0" step="1" title="문서 이동">
   <span id="where"></span>
 </div>
@@ -70,6 +80,10 @@ VIEWER_HTML = r"""<!doctype html>
   <nav id="toc" hidden></nav>
   <div id="stage">
     <button id="prev" class="turn" title="앞 쪽 (←)">‹</button>
+    <div id="source" hidden>
+      <div id="srcbar"><button id="srcprev" title="앞 원본 쪽">‹</button><span id="srcwhere"></span><button id="srcnext" title="다음 원본 쪽">›</button></div>
+      <img id="srcimg" alt="원본 쪽">
+    </div>
     <div id="phone"><div id="screen"><div id="head"></div><iframe id="view" title="책"></iframe><div id="foot"></div></div></div>
     <button id="next" class="turn" title="다음 쪽 (→)">›</button>
   </div>
@@ -80,8 +94,9 @@ const ID = "__ID__", BOOK = `/book/${ID}/`, KEY = `pubify-read-${ID}`;
 const PAD_X = 18, PAD_Y = 14, BARS = 52;  // the screen's margins, and the two strips above and under the page
 const $ = id => document.getElementById(id);
 const view = $("view");
-const S = Object.assign({device: "390x844", font: 100, theme: "light", mode: "page", doc: 0, frac: 0}, JSON.parse(localStorage.getItem(KEY) || "{}"));
+const S = Object.assign({device: "390x844", font: 100, theme: "light", mode: "page", doc: 0, frac: 0, source: true}, JSON.parse(localStorage.getItem(KEY) || "{}"));
 let M = null, cur = 0, page = 0, pages = 1, pending = null, lastWheel = 0;
+let src = {first: null, last: null, at: null};  // the source pages on the screen, and the one shown beside it
 
 const size = () => { const [w, h] = S.device.split("x").map(Number); return {w, h: h - BARS}; };
 const doc = () => view.contentDocument;
@@ -101,7 +116,12 @@ function fit() {
   $("screen").style.height = h + "px";
   $("screen").className = S.theme;
   const stage = $("stage");
-  const scale = Math.min(1, (stage.clientHeight - 24) / (h + 28), (stage.clientWidth - 140) / (w + 20));
+  $("source").hidden = !S.source;
+  // with the source page beside it the phone has half of the stage
+  const room = S.source ? (stage.clientWidth - 168) / 2 : stage.clientWidth - 140;
+  const scale = Math.min(1, (stage.clientHeight - 24) / (h + 28), room / (w + 20));
+  // a scaled phone still takes its full size in the row: give the room back
+  $("phone").style.margin = `0 ${-(w + 20) * (1 - Math.max(0.3, scale)) / 2}px`;
   $("phone").style.transform = `scale(${Math.max(0.3, scale)})`;
 }
 
@@ -113,7 +133,10 @@ function css() {
 body { margin: 0 !important; padding: ${PAD_Y}px ${PAD_X}px !important; box-sizing: border-box !important; height: 100% !important;
        column-width: ${w - 2 * PAD_X}px; column-gap: ${2 * PAD_X}px; column-fill: auto; }
 img, svg { max-height: ${h - 2 * PAD_Y - 30}px; object-fit: contain; }
-figure.cover { break-after: column !important; }\n`;
+figure.cover { break-after: column !important; }
+div.leaf { break-before: column !important; break-after: column !important; }
+ul.printed-toc { break-before: column !important; }
+ul.printed-toc ~ ul.printed-toc { break-before: auto !important; }\n`;
   else
     out += `body { margin: 0 !important; padding: ${PAD_Y}px ${PAD_X}px !important; }\n`;
   if (S.theme === "sepia") out += "html { background: #f6efdc !important; }\n";
@@ -166,15 +189,29 @@ function place(where) {
 
 function sourcePages() {
   const d = doc(), {w, h} = size();
-  let first = null, last = null;
+  let first = null, last = null, before = null;
   for (const e of d.querySelectorAll("[data-source-page]")) {
     const r = e.getBoundingClientRect();
-    if (!(S.mode === "page" ? r.right > 0 && r.left < w : r.bottom > 0 && r.top < h)) continue;
     const n = Number(e.getAttribute("data-source-page"));
+    if (S.mode === "page" ? r.right <= 0 : r.bottom <= 0) before = n;  // what the screen goes on from
+    if (!(S.mode === "page" ? r.right > 0 && r.left < w : r.bottom > 0 && r.top < h)) continue;
     if (first === null) first = n;
     last = n;
   }
+  // a screen in the middle of one long block names no page: it is still the page before
+  if (first === null && before !== null) first = last = before;
+  if (first !== src.first || last !== src.last) { src = {first, last, at: first}; showSource(); }
   return first === null ? "" : first === last ? ` · 원본 ${first + 1}쪽` : ` · 원본 ${first + 1}–${last + 1}쪽`;
+}
+
+function showSource() {
+  if (!S.source || src.at === null) return;
+  const range = src.first === src.last ? "" : ` (이 화면: ${src.first + 1}–${src.last + 1}쪽)`;
+  $("srcwhere").textContent = `원본 ${src.at + 1}쪽${range}`;
+  $("srcprev").disabled = src.at <= 0;
+  $("srcnext").disabled = src.at >= Number($("goto").max) - 1;
+  const url = `/api/books/${ID}/source/${src.at}.jpg`;
+  if ($("srcimg").getAttribute("src") !== url) $("srcimg").src = url;
 }
 
 function status() {
@@ -256,6 +293,10 @@ $("prev").onclick = () => turn(-1);
 $("next").onclick = () => turn(1);
 $("tocbtn").onclick = () => { $("toc").hidden = !$("toc").hidden; fit(); };
 $("docs").oninput = e => open(Number(e.target.value), {frac: 0});
+$("showsrc").onchange = e => { S.source = e.target.checked; relayout(); showSource(); };
+// the arrows over the source page look at the pages around it; the book stays where it is
+$("srcprev").onclick = () => { if (src.at > 0) { src.at -= 1; showSource(); } };
+$("srcnext").onclick = () => { src.at += 1; showSource(); };
 function gotoSource(n) {
   const keys = Object.keys(M.pages).map(Number).sort((a, b) => a - b);
   if (!keys.length) return;
@@ -267,6 +308,8 @@ $("go").onclick = () => { const n = Number($("goto").value); if (n >= 1) gotoSou
 $("goto").onkeydown = e => { if (e.key === "Enter") $("go").onclick(); };
 document.addEventListener("keydown", keys);
 window.addEventListener("resize", fit);
+// the stage also changes size when the bar above it wraps: the phone is fitted again
+new ResizeObserver(fit).observe($("stage"));
 
 (async () => {
   const r = await fetch(`/api/books/${ID}/reading`);
@@ -281,6 +324,7 @@ window.addEventListener("resize", fit);
     $("toc").append(b);
   }
   if (!M.spine.length) { $("where").textContent = "이 EPUB에는 읽을 문서가 없습니다."; return; }
+  $("showsrc").checked = S.source;
   $("device").value = S.device; $("theme").value = S.theme; $("mode").value = S.mode; $("font").textContent = S.font + "%";
   $("docs").max = M.spine.length - 1;
   const last = Math.max(...Object.keys(M.pages).map(Number), 0);

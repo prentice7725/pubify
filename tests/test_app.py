@@ -356,6 +356,48 @@ def test_a_model_review_that_is_cancelled_leaves_the_book_as_it_was(synthetic_di
     assert not lib.cancels
 
 
+def test_a_review_that_waits_for_the_one_before_it_has_not_begun(synthetic_dir, tmp_path, monkeypatch):
+    """One review runs at a time. The second one waits: it is shown as waiting (no clock,
+    nothing to stop) and cancelling it takes it off at once, though a worker holds it."""
+    import threading
+    import time
+
+    from pubify import externals
+    from pubify.review import model
+
+    lib = Library(tmp_path / "lib", tables="native", convert_opts={"epubcheck": False}, workers=2)
+    ids = []
+    for name in ("text_mixed.pdf", "mixed.pdf"):
+        with (synthetic_dir / name).open("rb") as fh:
+            ids.append(lib.add(name, fh, (synthetic_dir / name).stat().st_size))
+        lib.enqueue(ids[-1])
+    lib.wait()
+    first, second = ids
+    began, go, ran = threading.Event(), threading.Event(), []
+
+    def review_book(out, pdf, work, **_):
+        ran.append(out.parent.name)
+        began.set()
+        assert go.wait(60)
+
+    monkeypatch.setattr(externals, "claude", lambda: Path("claude"))
+    monkeypatch.setattr(model, "review_book", review_book)
+    lib.enqueue_model_review(first)
+    assert began.wait(60)
+    lib.enqueue_model_review(second)
+    time.sleep(0.5)  # the free worker has taken the second review by now, and waits with it
+    book = next(b for b in lib.books() if b["id"] == second)
+    assert book["state"] == "queued" and book["kind"] == "review" and "started" not in book and second not in lib.cancels
+    assert lib.cancel(second) == {"cancelled": "queued"}
+    assert next(b for b in lib.books() if b["id"] == second)["state"] == "done"  # at once, the first still runs
+    assert next(b for b in lib.books() if b["id"] == first)["state"] == "running"
+    lib.enqueue_model_review(second)  # asked again while the first still runs: it waits again, and runs in its turn
+    go.set()
+    lib.wait()
+    assert ran == [first, second] and not lib.cancels
+    assert all(b["state"] == "done" for b in lib.books())
+
+
 def test_cancelling_during_the_second_look_keeps_the_corrections(synthetic_dir, tmp_path, monkeypatch):
     import json
 

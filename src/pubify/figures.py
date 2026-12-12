@@ -13,6 +13,9 @@ drawing and joins it with what belongs to it:
 
 The labels go into the figure's alt text and leave the body. An existing figure keeps
 its id, so captions keep pointing at it.
+
+A book that sets its captions over its figures has a pass of its own, from the caption
+down (``under_captions``, ADR-123).
 """
 from __future__ import annotations
 
@@ -185,38 +188,193 @@ def _page(ir: dict, pi: int, blocks: list[dict], groups: list, geom: dict, body_
             continue  # body text inside, a table of text, or most of a page: not a diagram
         region = _whole_shapes(region, shapes or [], [b for b in live if b not in members and b is not caption], geom)
         used.update(mine)
-        members.sort(key=lambda b: (round(_box(b)[1] / 6), _box(b)[0]))
-        figures = [b for b in members if b["kind"] == "figure"]
-        words = " ".join(" ".join(t.split()) for t in (
-            (b["content"].get("alt") if b["kind"] == "figure" else b["content"].get("text") or b["content"].get("logical_text"))
-            for b in members) if t)
-        if figures:
-            fig = figures[0]
-            fig["source_spans"] = [{"page_index": pi, "bbox": region, "order": 0}]
-            fig["content"]["alt"] = words
-            fig["content"]["origin"] = "mixed" if fig["content"].get("origin") == "raster" else fig["content"].get("origin", "vector")
-        else:
-            n = 1 + sum(1 for b in ir["blocks"] if b["id"].startswith(f"p{pi}-d"))
-            fig = {"id": f"p{pi}-d{n:02d}", "kind": "figure", "source_spans": [{"page_index": pi, "bbox": region, "order": 0}],
-                   "links": {}, "qa": {"status": "NOT_EVALUATED", "checks": []},
-                   "provenance": {"engine": "native", "engine_version": __version__, "transforms": ["render_crop"]},
-                   "content": {"asset_id": f"p{pi}-d{n:02d}-img", "origin": "vector", "alt": words}}
-        fig["provenance"]["transforms"] = sorted(set(fig["provenance"]["transforms"]) | {"diagram_assembled"})
-        drop = {b["id"] for b in members if b is not fig}
-        at = min(ir["blocks"].index(b) for b in members) if members else _position(ir["blocks"], pi, region)
-        if fig in ir["blocks"]:
-            ir["blocks"].remove(fig)
-            at = min(at, len(ir["blocks"]))
-        ir["blocks"].insert(at, fig)
-        ir["blocks"] = [b for b in ir["blocks"] if b["id"] not in drop]
-        for b in ir["blocks"]:  # captions that pointed at an absorbed figure, and the caption below
-            if b["kind"] == "caption" and (b["content"].get("target_block_id") in drop or b is caption):
-                b["content"]["target_block_id"] = fig["id"]
-        gone |= drop
-        if fig not in blocks:
-            blocks.append(fig)
+        gone |= _join(ir, pi, blocks, members, region, caption)
         made += 1
     return made
+
+
+_NUMBERED = re.compile(r"^\s*\d+(\.\d+)+\s")
+CAPTION_REACH = 40.0  # a figure this close under or over its caption shows which side the book's captions are on
+NOTE_CHARS, MAX_NOTE_TEXT = 160, 600  # a note beside a captioned drawing; all the text one drawing may hold
+
+
+def captions_above(ir: dict) -> bool:
+    """The book sets a figure's caption over the figure: of the figure captions that have
+    their figure next to them, at least three have it below and far fewer have it above."""
+    by_id = {b["id"]: b for b in ir["blocks"]}
+    below = above = 0
+    for b in ir["blocks"]:
+        if b["kind"] != "caption" or not FIGURE_CAPTION.match(b["content"].get("text", "")):
+            continue
+        fig = by_id.get(b["content"].get("target_block_id"))
+        if fig is None or fig["kind"] != "figure" or fig["source_spans"][0]["page_index"] != b["source_spans"][0]["page_index"]:
+            continue
+        if 0 <= _box(fig)[1] - _box(b)[3] <= CAPTION_REACH:
+            below += 1
+        elif 0 <= _box(b)[1] - _box(fig)[3] <= CAPTION_REACH:
+            above += 1
+    return below >= 3 and below >= 4 * above
+
+
+def under_captions(ir: dict, pdf: Path) -> int:
+    """In a book that sets captions over its figures, what is drawn between a figure caption
+    and the next running text is that figure (ADR-123).
+
+    The drawing may be bars, boxes and braces that never touch, with a label in each and
+    a note beside them: the engine made a figure of a part of it, or of nothing, and the
+    labels became paragraphs. From the caption down to the next text across the column
+    (or code, a table, a heading in a title's type, another caption), the drawn shapes and the
+    figures are one figure; text narrower than half the column that lies on or beside
+    them joins it, and so do the words the engine had already read into a part.
+    Returns the number of figures made or grown.
+    """
+    if not captions_above(ir):
+        return 0
+    geo = {p["page_index"]: p for p in ir["pages"]}
+    paras = sorted(_box(b) for b in ir["blocks"] if b["kind"] == "paragraph" and len(b["content"].get("text", "")) >= 40)
+    if not paras:
+        return 0
+    lefts, rights = sorted(x[0] for x in paras), sorted(x[2] for x in paras)
+    body_w = rights[-1 - len(rights) // 20] - lefts[len(lefts) // 20]
+    heights = sorted(_box(b)[3] - _box(b)[1] for b in ir["blocks"] if b["kind"] == "paragraph" and len(b["content"].get("text", "")) <= 60)
+    body_h = heights[len(heights) // 2] if heights else 11.0
+    by_page: dict[int, list[dict]] = {}
+    for b in ir["blocks"]:
+        if len({s["page_index"] for s in b["source_spans"]}) == 1:
+            by_page.setdefault(b["source_spans"][0]["page_index"], []).append(b)
+
+    def is_caption(b):
+        return b["kind"] == "caption" and bool(FIGURE_CAPTION.match(b["content"].get("text", "")))
+
+    def is_wall(b, words):
+        if b["kind"] in ("code", "table") or is_caption(b):
+            return True
+        x0, y0, x1, y1 = _box(b)
+        if b["kind"] == "heading" and (y1 - y0 >= 1.3 * body_h or _NUMBERED.match(b["content"].get("text", ""))):
+            return True  # a section's title in its own type, not a word of the drawing read as a heading
+        if b["kind"] not in _TEXT or x1 - x0 < 0.5 * body_w:
+            return False
+        # labels on one baseline read as one wide line ("애플리케이션" in a bar and the note
+        # at its brace, 100 pt apart): a gap of four line heights is not a space between words
+        parts = sorted(w for w in words if x0 - 1 <= (w[0] + w[2]) / 2 <= x1 + 1 and y0 - 1 <= (w[1] + w[3]) / 2 <= y1 + 1)
+        apart = any(b2[0] - a[2] >= 4 * (y1 - y0) for a, b2 in zip(parts, parts[1:]))
+        return not (apart and len(parts) >= 2 and all(w[3] - w[1] >= 0.6 * (y1 - y0) for w in parts))
+
+    made = 0
+    doc = pdfium.PdfDocument(str(pdf))
+    try:
+        for pi, blocks in by_page.items():
+            captions = sorted((b for b in blocks if is_caption(b)), key=lambda b: _box(b)[1])
+            if not captions:
+                continue
+            pw, ph = geo[pi]["canonical_width"], geo[pi]["canonical_height"]
+            page = doc[pi]
+            try:
+                m = user_to_canonical(crop_box(page), page.get_rotation())
+                _, _, other, rects = native._page_paths(page)
+                shapes = [bbox_to_canonical(m, it[:4]) for it in list(other) + list(rects)]
+                tp = page.get_textpage()
+                try:
+                    words = [bbox_to_canonical(m, tp.get_rect(k)) for k in range(tp.count_rects())]
+                finally:
+                    tp.close()
+            finally:
+                page.close()
+            # drawn parts of the page: not its background, not the index tab at its edge
+            shapes = [sh for sh in shapes if 0 < preservation._area(sh) < 0.25 * pw * ph
+                      and not (sh[2] < 0.08 * pw or sh[0] > 0.92 * pw)]
+            gone: set[str] = set()
+            for caption in captions:
+                live = [b for b in blocks if b["id"] not in gone and b["kind"] != "page_artifact"]
+                top = _box(caption)[3]
+                # what lies in a figure the engine made is that figure's (a code panel in a
+                # diagram), not the text after it
+                held = [_box(b) for b in live if b["kind"] == "figure"]
+                free = [b for b in live if b["kind"] == "figure" or not any(
+                    preservation._inter(_box(b), f) >= 0.5 * max(preservation._area(_box(b)), 1e-6) for f in held)]
+                bottom = min((_box(b)[1] for b in free if b is not caption and is_wall(b, words) and _box(b)[1] >= top - 2), default=0.94 * ph)
+                if bottom - top > 0.6 * ph:
+                    continue
+                inside = lambda bx: top - 2 <= (bx[1] + bx[3]) / 2 <= bottom  # noqa: E731
+                figs = [b for b in live if b["kind"] == "figure" and inside(_box(b))]
+                drawn = [sh for sh in shapes if inside(sh)]
+                if not drawn and not figs:
+                    continue
+                # a frame or a ground around the rest is decoration, as in the check (ADR-029)
+                whole = preservation._area(_union([_box(b) for b in figs] + drawn))
+                inner = [sh for sh in drawn if preservation._area(sh) < 0.85 * whole]
+                if inner or figs:
+                    drawn = inner
+                # a list is running text, not a label: a framed summary under a caption stays text
+                notes = [b for b in live if b["kind"] in _TEXT and b["kind"] != "list" and b is not caption and inside(_box(b))
+                         and 0 < len(b["content"].get("text", "")) <= NOTE_CHARS and not is_wall(b, words)]
+                # a label read as page furniture (short words, not a page number)
+                notes += [b for b in blocks if b["id"] not in gone and b["kind"] == "page_artifact" and inside(_box(b))
+                          and 0 < len(b["content"].get("text", "").strip()) <= LABEL_CHARS
+                          and not b["content"].get("text", "").strip().isdecimal()]
+                box = _union([_box(b) for b in figs] + drawn)
+                members = list(figs)
+                grown = True
+                while grown:  # labels on the drawing or just beside it, and what they reach in turn
+                    grown = False
+                    reach = (box[0] - NEAR, box[1] - NEAR, box[2] + NEAR, box[3] + NEAR)
+                    for b in notes:
+                        if b not in members and preservation._inter(reach, _box(b)) > 0:
+                            members.append(b)
+                            box, grown = _union([box, _box(b)]), True
+                    for w in words:  # words the engine read into a part and cut through at its edge
+                        if inside(w) and preservation._inter(box, w) > 0 and not (box[0] <= w[0] and w[2] <= box[2]):
+                            box, grown = _union([box, w]), True
+                region = [round(v, 2) for v in (max(box[0], 0.0), max(box[1], top), min(box[2], pw), min(box[3], bottom))]
+                if len(members) == 1 and members[0] in figs and all(abs(a - c) <= 2 for a, c in zip(region, _box(members[0]))):
+                    continue  # the engine's figure is already the whole drawing
+                labels = [b for b in members if b["kind"] != "figure"]
+                swallowed = [b for b in free if b not in members and b is not caption and b["kind"] in _TEXT + ("code", "table")
+                             and preservation._area(_box(b)) > 0
+                             and preservation._inter(_box(b), region) / preservation._area(_box(b)) >= 0.5]
+                if (swallowed or sum(len(b["content"].get("text", "")) for b in labels) > MAX_NOTE_TEXT
+                        or preservation._area(region) > MAX_PAGE_SHARE * pw * ph
+                        or region[2] - region[0] < 30 or region[3] - region[1] < 15):
+                    continue
+                gone |= _join(ir, pi, blocks, members, region, caption)
+                made += 1
+    finally:
+        doc.close()
+    return made
+
+
+def _join(ir: dict, pi: int, blocks: list[dict], members: list[dict], region: list, caption: dict | None) -> set[str]:
+    """Make one figure of the members over the region; returns the ids of the blocks it replaced."""
+    members.sort(key=lambda b: (round(_box(b)[1] / 6), _box(b)[0]))
+    figures = [b for b in members if b["kind"] == "figure"]
+    words = " ".join(" ".join(t.split()) for t in (
+        (b["content"].get("alt") if b["kind"] == "figure" else b["content"].get("text") or b["content"].get("logical_text"))
+        for b in members) if t)
+    if figures:
+        fig = figures[0]
+        fig["source_spans"] = [{"page_index": pi, "bbox": region, "order": 0}]
+        fig["content"]["alt"] = words
+        fig["content"]["origin"] = "mixed" if fig["content"].get("origin") == "raster" else fig["content"].get("origin", "vector")
+    else:
+        n = 1 + sum(1 for b in ir["blocks"] if b["id"].startswith(f"p{pi}-d"))
+        fig = {"id": f"p{pi}-d{n:02d}", "kind": "figure", "source_spans": [{"page_index": pi, "bbox": region, "order": 0}],
+               "links": {}, "qa": {"status": "NOT_EVALUATED", "checks": []},
+               "provenance": {"engine": "native", "engine_version": __version__, "transforms": ["render_crop"]},
+               "content": {"asset_id": f"p{pi}-d{n:02d}-img", "origin": "vector", "alt": words}}
+    fig["provenance"]["transforms"] = sorted(set(fig["provenance"]["transforms"]) | {"diagram_assembled"})
+    drop = {b["id"] for b in members if b is not fig}
+    at = min(ir["blocks"].index(b) for b in members) if members else _position(ir["blocks"], pi, region)
+    if fig in ir["blocks"]:
+        ir["blocks"].remove(fig)
+        at = min(at, len(ir["blocks"]))
+    ir["blocks"].insert(at, fig)
+    ir["blocks"] = [b for b in ir["blocks"] if b["id"] not in drop]
+    for b in ir["blocks"]:  # captions that pointed at an absorbed figure, and the caption below
+        if b["kind"] == "caption" and (b["content"].get("target_block_id") in drop or b is caption):
+            b["content"]["target_block_id"] = fig["id"]
+    if fig not in blocks:
+        blocks.append(fig)
+    return drop
 
 
 def _whole_shapes(region: list, shapes: list, others: list[dict], geom: dict) -> list:

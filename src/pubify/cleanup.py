@@ -15,6 +15,7 @@ Seen on device in KO-PHP:
 """
 from __future__ import annotations
 
+import copy
 import re
 import unicodedata
 
@@ -344,22 +345,234 @@ def join_code_across_pages(ir: dict) -> int:
         if j >= len(blocks) or blocks[j]["source_spans"][0]["page_index"] != pa + 1 or not marked(blocks[j], "top"):
             continue
         b = blocks[j]
-        ca, cb = a["content"], b["content"]
-        for key in ("observed_text", "logical_text"):
-            ca[key] = ca[key] + cb[key]
-        ca["line_count"] = ca["logical_text"].count("\n")
-        ca["leading_whitespace_signature"] = ca.get("leading_whitespace_signature", []) + cb.get("leading_whitespace_signature", [])
-        kept = [e for e in ca["normalization_log"] if e.get("detail") != OPEN_BOX["bottom"]]
-        ca["normalization_log"] = kept + [e for e in cb["normalization_log"] if e.get("detail") != OPEN_BOX["top"] and e not in kept]
-        ca["normalization_log"].append({"op": "other", "detail": "command box joined across a page break", "line": None})
-        if cb.get("evidence_grade") == "uncertain":
-            ca["evidence_grade"] = "uncertain"
-        a["source_spans"] = a["source_spans"] + [dict(s, order=len(a["source_spans"]) + k) for k, s in enumerate(b["source_spans"])]
-        a["provenance"]["transforms"] = sorted(set(a["provenance"]["transforms"]) | {"joined_across_pages"})
-        if _ORDER.get(b["qa"]["status"], 0) > _ORDER.get(a["qa"]["status"], 0):
-            a["qa"] = b["qa"]
+        _append_code(a, b, "command box joined across a page break", (OPEN_BOX["bottom"], OPEN_BOX["top"]))
         gone.add(b["id"])
         joined += 1
+    ir["blocks"] = [b for b in blocks if b["id"] not in gone]
+    return joined
+
+
+def _append_code(a: dict, b: dict, note: str, drop: tuple = ()) -> None:
+    """Code block ``b`` becomes the end of ``a``: text, annotations (their lines moved
+    down), log, source spans."""
+    ca, cb = a["content"], b["content"]
+    lines_before = ca["logical_text"].count("\n")
+    for key in ("observed_text", "logical_text"):
+        ca[key] = ca[key] + cb[key]
+    ca["line_count"] = ca["logical_text"].count("\n")
+    ca["leading_whitespace_signature"] = ca.get("leading_whitespace_signature", []) + cb.get("leading_whitespace_signature", [])
+    moved = [dict(an, line=an["line"] + lines_before) if an.get("kind") in ("callout", "highlight") else an for an in cb.get("annotations", [])]
+    if moved or ca.get("annotations"):
+        ca["annotations"] = ca.get("annotations", []) + moved
+    kept = [e for e in ca["normalization_log"] if e.get("detail") not in drop]
+    ca["normalization_log"] = kept + [e for e in cb["normalization_log"] if e.get("detail") not in drop and e not in kept]
+    ca["normalization_log"].append({"op": "other", "detail": note, "line": None})
+    if cb.get("evidence_grade") == "uncertain":
+        ca["evidence_grade"] = "uncertain"
+    a["source_spans"] = a["source_spans"] + [dict(s, order=len(a["source_spans"]) + k) for k, s in enumerate(b["source_spans"])]
+    a["provenance"]["transforms"] = sorted(set(a["provenance"]["transforms"]) | {"joined_across_pages"})
+    if _ORDER.get(b["qa"]["status"], 0) > _ORDER.get(a["qa"]["status"], 0):
+        a["qa"] = b["qa"]
+
+
+LISTING_BADGED = "language badge lifted from the first line"
+
+
+def _badged(b: dict) -> bool:
+    return any((e.get("detail") or "").startswith(LISTING_BADGED) for e in b["content"].get("normalization_log", []))
+
+
+def _split_at_badges(b: dict, words: list[str]) -> list[dict]:
+    """A block that holds several badged listings one under another (the badge after an
+    empty line) as one block per listing; the first keeps the id. The box of each part
+    is its share of the lines."""
+    c = b["content"]
+    lines = c["logical_text"].split("\n")[:-1]
+    cuts = [i for i, ln in enumerate(lines) if i and ln.strip() in words and not lines[i - 1].strip() and i + 1 < len(lines) and lines[i + 1].strip()]
+    if not cuts or len(b["source_spans"]) != 1:
+        return [b]
+    seen = c["observed_text"].split("\n")[:-1]
+    seen_cuts = [i for i, ln in enumerate(seen) if i and ln.strip() in words]
+    if len(seen_cuts) != len(cuts):  # the text as observed does not show the same heads: it stays with the first part
+        seen_cuts = [len(seen)] * len(cuts)
+    span = b["source_spans"][0]
+    l, top, r, bottom = span["bbox"]
+    sig = c.get("leading_whitespace_signature") or []
+    parts = []
+    for k, (start, end) in enumerate(zip([0] + cuts, cuts + [len(lines)])):
+        body = lines[start:end]
+        while body and not body[-1].strip():
+            body.pop()  # the empty line between two listings belongs to neither
+        o0, o1 = ([0] + seen_cuts)[k], (seen_cuts + [len(seen)])[k]
+        part = copy.deepcopy(b)
+        pc = part["content"]
+        pc["logical_text"] = "\n".join(body) + "\n"
+        pc["observed_text"] = "\n".join(seen[o0:o1]) + "\n" if o1 > o0 else ""
+        pc["line_count"] = len(body)
+        if sig:
+            pc["leading_whitespace_signature"] = sig[start:start + len(body)]
+        pc["annotations"] = [dict(an, line=an["line"] - start) if an.get("kind") in ("callout", "highlight") else an for an in c.get("annotations", [])
+                             if an.get("kind") not in ("callout", "highlight") or start <= an["line"] < start + len(body)]
+        pc["normalization_log"] = [e for e in c.get("normalization_log", []) if e.get("line") is None or start <= e["line"] < start + len(body)]
+        if k:
+            part["id"] = f"{b['id']}-{k + 1}"
+            pc["normalization_log"].append({"op": "other", "detail": "listing split off at its language badge", "line": None})
+        part["source_spans"] = [dict(span, bbox=[l, round(top + (bottom - top) * start / len(lines), 2), r, round(top + (bottom - top) * (start + len(body)) / len(lines), 2)])]
+        parts.append(part)
+    return parts
+
+
+def lift_listing_badges(ir: dict, words: list[str]) -> int:
+    """A badge over a listing that names its language is read as the first line of the
+    code (ADR-116). In a book that heads its listings so (``conventions.badge_words``)
+    the line leaves the code and becomes the block's ``language``, shown as a label.
+    A listing with a badge is a new one: it is not the rest of the code before it, and
+    a badge inside a block, after an empty line, begins a block of its own."""
+    if not words:
+        return 0
+    lifted = 0
+    out = []
+    for whole in ir["blocks"]:
+        parts = _split_at_badges(whole, words) if whole["kind"] == "code" else [whole]
+        if len(parts) > 1:
+            for sec in ir.get("sections", []):
+                if whole["id"] in sec.get("block_ids", []):
+                    at = sec["block_ids"].index(whole["id"])
+                    sec["block_ids"][at + 1:at + 1] = [p["id"] for p in parts[1:]]
+        for b in parts:
+            out.append(b)
+            c = b["content"]
+            if b["kind"] != "code":
+                continue
+            first, _, rest = c["logical_text"].partition("\n")
+            if first.strip() not in words or not rest.strip():
+                continue
+            c["logical_text"], c["language"] = rest, first.strip()
+            c["line_count"] = rest.count("\n")
+            if c.get("leading_whitespace_signature"):
+                c["leading_whitespace_signature"] = c["leading_whitespace_signature"][1:]
+            if c.get("annotations"):
+                c["annotations"] = [dict(an, line=an["line"] - 1) if an.get("kind") in ("callout", "highlight") else an
+                                    for an in c["annotations"] if not (an.get("kind") in ("callout", "highlight") and an["line"] == 0)]
+            c.setdefault("normalization_log", []).append({"op": "other", "detail": f"{LISTING_BADGED}: {first.strip()}", "line": None})
+            lifted += 1
+    ir["blocks"] = out
+    return lifted
+
+
+def listing_seams(ir: dict) -> list[tuple[str, str]]:
+    """Code that ends a page and the code that opens the next one, left as two blocks:
+    the rules did not show them to be one listing (ADR-111). Whether they are is for a
+    reviewer to see on the pages (ADR-112)."""
+    blocks = ir["blocks"]
+    out = []
+    for i, a in enumerate(blocks):
+        if a["kind"] != "code":
+            continue
+        pa = a["source_spans"][-1]["page_index"]
+        j = i + 1
+        while j < len(blocks) and blocks[j]["kind"] in ("page_artifact", "footnote"):
+            j += 1
+        if j < len(blocks) and blocks[j]["kind"] == "code" and blocks[j]["source_spans"][0]["page_index"] == pa + 1 and not _badged(blocks[j]):
+            out.append((a["id"], blocks[j]["id"]))
+    return out
+
+
+def join_listing(a: dict, b: dict) -> None:
+    """Code block ``b`` becomes the end of ``a`` by a correction (ADR-112)."""
+    _append_code(a, b, "listing joined by a correction")
+
+
+_OPENERS, _CLOSERS = "([{", ")]}"
+
+
+def _unfinished(first: str, second: str) -> bool:
+    """Does the code of ``first`` stop in the middle: a bracket left open, its last line
+    indented, or ``second`` beginning indented or with a closing bracket? Counted, not
+    understood: brackets inside strings count too."""
+    depth = sum(first.count(c) for c in _OPENERS) - sum(first.count(c) for c in _CLOSERS)
+    last = next((ln for ln in reversed(first.split("\n")) if ln.strip()), "")
+    start = next((ln for ln in second.split("\n") if ln.strip()), "")
+    return depth > 0 or last[:1] in (" ", "\t") or start[:1] in (" ", "\t") or start.lstrip()[:1] in _CLOSERS
+
+
+PAGE_EDGE = 36.0  # pt from the edge of the text area: a listing this close runs to (or from) the edge
+
+
+def join_listings_across_pages(ir: dict, framed: bool = False, far_room: tuple[float, float] | None = None) -> int:
+    """Join a listing cut by the page end (ADR-111): the code that ends a page at the
+    bottom of the text area and the code that opens the next page at its top, with
+    nothing but page furniture and footnotes between them. A listing that opens a page
+    under its own caption is a new one (the caption stands between), and so is one under
+    a rule; a listing with a rule under it has ended.
+
+    ``framed``: the book sets its listings between rules (``conventions``, ADR-113).
+    There one rule is enough to tell a cut listing wherever on the page it was cut: the
+    first part under a rule with none below it, or the second part over a rule with none
+    above it. Elsewhere it takes both rules, or both parts at the edges of the text area.
+
+    ``far_room``: the room (over, under) from which a listing's box runs on past its
+    text (``conventions.far_room``, ADR-115). Two boxed parts that both do are one listing."""
+    from .engines.native import LISTING_RULED, listing_box
+
+    def ruled(b, side):
+        return any(e.get("detail") == LISTING_RULED[side] for e in b["content"].get("normalization_log", []))
+
+    blocks = ir["blocks"]
+    lows: dict[int, float] = {}
+    highs: dict[int, float] = {}
+    for b in blocks:
+        if b["kind"] in ("page_artifact", "footnote"):
+            continue
+        for sp in b["source_spans"]:
+            if sp.get("bbox"):
+                pi = sp["page_index"]
+                highs[pi] = min(highs.get(pi, sp["bbox"][1]), sp["bbox"][1])
+                lows[pi] = max(lows.get(pi, sp["bbox"][3]), sp["bbox"][3])
+    if len(lows) < 4:
+        return 0
+    bottom = sorted(lows.values())[int(0.9 * (len(lows) - 1))]  # where full pages end
+    top = sorted(highs.values())[int(0.1 * (len(highs) - 1))]
+    gone: set[str] = set()
+    joined = 0
+    i = 0
+    while i < len(blocks):
+        a = blocks[i]
+        if a["id"] in gone or a["kind"] != "code":
+            i += 1
+            continue
+        last = a["source_spans"][-1]
+        pa = last["page_index"]
+        j = i + 1
+        while j < len(blocks) and blocks[j]["kind"] in ("page_artifact", "footnote") and blocks[j]["source_spans"][0]["page_index"] <= pa + 1:
+            j += 1
+        b = blocks[j] if j < len(blocks) else None
+        if (b is None or b["kind"] != "code" or b["source_spans"][0]["page_index"] != pa + 1 or not last.get("bbox") or not b["source_spans"][0].get("bbox")
+                or ruled(a, "under") or ruled(b, "over") or _badged(b)):
+            i += 1
+            continue
+        # either both parts reach the edges of the text area, or the rules say so: one
+        # opens the first part and one closes the second, with none between (the page
+        # was broken early, before a line that would not fit)
+        at_edges = last["bbox"][3] >= bottom - PAGE_EDGE and b["source_spans"][0]["bbox"][1] <= top + PAGE_EDGE
+        # the habit of rules is that of the listings held by rules: one in a box (a tint,
+        # a border) is not expected under a rule, so a missing rule says nothing (ADR-115)
+        one_rule = framed and listing_box(a) is None and listing_box(b) is None
+        by_rules = (ruled(a, "over") or ruled(b, "under")) if one_rule else (ruled(a, "over") and ruled(b, "under"))
+        # at the edges alone, the first part must also be unfinished: a listing that ends
+        # with the page and another that opens the next one look the same from afar
+        # a box drawn for the whole listing and cut by the page end runs on far past the
+        # text on both pages: under the last line of the first part, over the first of the second
+        box_a, box_b = listing_box(a), listing_box(b)
+        by_boxes = far_room is not None and box_a is not None and box_b is not None and box_a[1] >= far_room[1] and box_b[0] >= far_room[0]
+        if not (by_rules or by_boxes or (at_edges and _unfinished(a["content"]["logical_text"], b["content"]["logical_text"]))):
+            i += 1
+            continue
+        _append_code(a, b, "listing joined across a page break")
+        gone.add(b["id"])
+        joined += 1
+        # stay on a: the listing may run over the next page too
+        blocks = [x for x in blocks if x["id"] not in gone]
     ir["blocks"] = [b for b in blocks if b["id"] not in gone]
     return joined
 

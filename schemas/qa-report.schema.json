@@ -323,6 +323,22 @@
       "required": ["from_config_hash"],
       "additionalProperties": false,
       "properties": {"from_config_hash": {"type": "string"}}
+    },
+    "conventions": {
+      "description": "ADR-113: how the book is set, counted before the rules that depend on it ran. Per convention: the value the rules used, where it came from and the counts behind it.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["value", "source"],
+        "additionalProperties": false,
+        "properties": {
+          "value": {"type": "string"},
+          "source": {"enum": ["measured", "given"]},
+          "measured": {"type": "string", "description": "What was measured, when a given value replaced it."},
+          "counts": {"type": "object", "additionalProperties": {"type": "number"}},
+          "words": {"type": "array", "items": {"type": "string"}, "description": "listing_badges: the badges found."}
+        }
+      }
     }
   }
 }

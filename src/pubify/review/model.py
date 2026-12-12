@@ -15,7 +15,8 @@ terms a reader sees; ``apply`` checks them against the book and translates them:
 
 * ``set_kind`` {block_id, kind}: heading, paragraph, list, code, caption, footnote,
   page_artifact (not shown). Figures and tables are changed with ``set_region``.
-* ``merge_next`` {block_id}: join with the next text block.
+* ``merge_next`` {block_id}: join with the next text block; a code block, with the
+  code block after it (a listing cut by the page end, ADR-112).
 * ``split`` {block_id, before_text}: cut so the second part starts with before_text.
 * ``drop`` {block_id}: remove.
 * ``set_region`` {block_ids, region_kind}: the blocks become one figure, table or code
@@ -225,6 +226,10 @@ def source_hints(doc: pdfium.PdfDocument, ir: dict, pages: list[int]) -> dict[st
     for rule, ids in lint_ids(ir).items():
         for i in ids:
             hints.setdefault(i, []).append(LINT_HINTS[rule])
+    from pubify import cleanup
+
+    for first, second in cleanup.listing_seams(ir):
+        hints.setdefault(first, []).append(f"쪽 끝의 코드다. 다음 쪽 첫 코드 블록({second})과 한 목록일 수 있다: 원본에서 이어지는 코드면 merge_next.")
     labels = {p["page_index"]: p.get("printed_page_label") for p in ir["pages"]}
     for b in ir["blocks"]:
         if b["kind"] != "page_artifact" and labels.get(_page(b)) and _text(b).strip() == labels[_page(b)]:
@@ -387,10 +392,17 @@ def translate(ir: dict, corrections: list[dict], author: str, start: int = 1) ->
             ov.update(block_id=bid, kind=kind)
         elif action == "merge_next":
             k = blocks.index(b)
-            nxt = next((x for x in blocks[k + 1:] if x["kind"] != "page_artifact"), None)
-            if "text" not in b["content"] or nxt is None or "text" not in nxt["content"]:
-                refuse("merge_next joins two text blocks (not code, figures or tables)")
-                continue
+            if b["kind"] == "code":
+                # one listing in two blocks: the code after it, past page furniture and footnotes (ADR-112)
+                nxt = next((x for x in blocks[k + 1:] if x["kind"] not in ("page_artifact", "footnote")), None)
+                if nxt is None or nxt["kind"] != "code" or _page(nxt) - b["source_spans"][-1]["page_index"] not in (0, 1):
+                    refuse("merge_next on code joins it with the code block right after it, on the same or the next page")
+                    continue
+            else:
+                nxt = next((x for x in blocks[k + 1:] if x["kind"] != "page_artifact"), None)
+                if "text" not in b["content"] or nxt is None or "text" not in nxt["content"]:
+                    refuse("merge_next joins two text blocks, or two code blocks (not figures or tables)")
+                    continue
             ov.update(block_id=bid)
         elif action == "split":
             text, cut = b["content"].get("text"), c.get("before_text") or ""

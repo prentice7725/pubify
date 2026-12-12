@@ -114,6 +114,7 @@ def _logged(ns: argparse.Namespace, run):
 
 
 def _cmd_convert(ns: argparse.Namespace) -> int:
+    from pubify.conventions import ConventionsError
     from pubify.convert import OverrideError, convert
     from pubify.publish.profile import ProfileError
     from pubify.tiers import TierError
@@ -144,6 +145,9 @@ def _cmd_convert(ns: argparse.Namespace) -> int:
         return exitcodes.INPUT_FAILURE
     except ProfileError as exc:
         print(f"error: profile rejected: {exc}", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
+    except ConventionsError as exc:
+        print(f"error: conventions rejected: {exc}", file=sys.stderr)
         return exitcodes.INPUT_FAILURE
     except TierError as exc:
         print(f"error: tiers rejected: {exc}", file=sys.stderr)
@@ -374,6 +378,42 @@ def _cmd_app(ns: argparse.Namespace) -> int:
     return exitcodes.OK
 
 
+def _cmd_conventions(ns: argparse.Namespace) -> int:
+    from pubify import conventions
+    from pubify.convert import convert, rebuild_options
+    from pubify.preflight import sha256_file
+    from pubify.review import busy, model
+
+    book, pdf = Path(ns.book), Path(ns.pdf)
+    content = book / "content.json"
+    if not content.is_file() or not (book / "qa-report.json").is_file() or not pdf.is_file():
+        print(f"error: need a converted book folder and its PDF ({book}, {pdf})", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
+    if sha256_file(pdf) != json.loads(content.read_text(encoding="utf-8"))["ir"]["document"]["source_sha256"]:
+        print(f"error: {pdf.name} is not the source of {book.name} (hash differs)", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
+    records = json.loads((book / "qa-report.json").read_text(encoding="utf-8")).get("conventions")
+    if not records:
+        print("error: this book was converted before conventions were counted; convert it again first", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
+    if ns.step == "show":
+        print(json.dumps({"conventions": records, "left_open": conventions.undecided(records), "file": str(conventions.given_path(book))},
+                         ensure_ascii=False, indent=1))
+        return exitcodes.OK
+    try:
+        with busy.hold(book, "conventions"):
+            r = conventions.probe(book, pdf, book.with_name(book.name + ".conventions-work"), ask_all=ns.all, model=ns.model)
+            if r["changed"] and not ns.no_rebuild:  # the book is built again under what was decided
+                saved = book.with_name(book.name + ".overrides.json")
+                r["rebuild_exit_code"] = convert(pdf, book, overrides=saved if saved.is_file() else None,
+                                                 cache_dir=Path(ns.cache_dir) if ns.cache_dir else None, **rebuild_options(book))
+    except (model.ModelReviewError, conventions.ConventionsError, busy.Busy) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return exitcodes.INPUT_FAILURE
+    print(json.dumps(r, ensure_ascii=False, indent=1))
+    return exitcodes.OK
+
+
 def _cmd_model_review(ns: argparse.Namespace) -> int:
     from pubify.convert import OverrideError
     from pubify.preflight import sha256_file
@@ -537,6 +577,20 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--pdf", required=True, help="the PDF it was converted from (checked by hash)")
     pk.add_argument("--json", action="store_true", help="print the full record as JSON (page_index counts from 0)")
     pk.set_defaults(func=_cmd_check)
+
+    pv = sub.add_parser("conventions", help="how a converted book is set: show what was counted, or ask a model about what counting left open (needs Claude Code)",
+                        description="The conventions of a book (ADR-113) are counted by every conversion and kept in its QA report. "
+                                    "'show' prints them. 'ask' shows a model pictures of sample pages for the ones counting left open "
+                                    "(mixed, or too few to count), keeps its answers in <book folder>.conventions.json and converts "
+                                    "the book again when a value changed (ADR-114). The model picks among the declared values only.")
+    pv.add_argument("step", choices=["show", "ask"])
+    pv.add_argument("book", help="folder of a conversion")
+    pv.add_argument("pdf", help="the PDF it was converted from")
+    pv.add_argument("--all", action="store_true", help="ask about every convention, also the ones counting settled")
+    pv.add_argument("--model", default="sonnet", help="the Claude model to ask (default sonnet)")
+    pv.add_argument("--no-rebuild", action="store_true", help="keep the answers, do not convert the book again")
+    pv.add_argument("--cache-dir", help="stage cache of the conversion (pages are not read again)")
+    pv.set_defaults(func=_cmd_conventions)
 
     pm = sub.add_parser("model-review", help="a reviewer model compares pages with the source and corrects the book's structure (needs Claude Code)",
                         description="Model review of a converted book (ADR-065): 'bundle' writes source pages next to the phone "

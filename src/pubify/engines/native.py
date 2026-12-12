@@ -59,6 +59,21 @@ _FULL_STOP = re.compile(r"[.!?。！？][\"”’」』)）]?\s*(\d{1,3})?\s*$")
 BREAK_HYPHEN = "­"  # stands for a hyphen at a line break until cleanup decides on it
 BREAK_HYPHEN_END = re.compile(r"[A-Za-z]-$")
 # normalization_log details of a command box cut by the page end (ADR-071); cleanup reads them
+LISTING_RULE = 16.0  # pt between a listing and the rule that opens or closes it
+LISTING_RULED = {"over": "rule over the listing", "under": "rule under the listing"}
+# a listing set in a drawn box (a tint or a border), with the room the box leaves over
+# its first line and under its last, in points (ADR-115)
+LISTING_BOXED = "listing in a box"
+_BOXED = re.compile(r"^listing in a box: ([\d.]+) over, ([\d.]+) under$")
+
+
+def listing_box(block: dict) -> tuple[float, float] | None:
+    """The room over and under a code block in its box, or None for one not in a box."""
+    for e in block["content"].get("normalization_log", []):
+        m = _BOXED.match(e.get("detail") or "")
+        if m:
+            return float(m.group(1)), float(m.group(2))
+    return None
 OPEN_BOX = {"bottom": "command box runs on past the page end", "top": "command box continues from the previous page"}
 _NOTE_REF_KINDS = ("paragraph", "list", "heading", "callout", "reference", "caption")  # text that may carry a footnote reference
 NOTE_SYMBOLS = "◆◇*†‡※"  # a reference printed as a mark, not a number ("빙정석◆", "철반석◆◆"; ADR-082)
@@ -486,15 +501,33 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
         gutter_left = max(ends) + 2 * cw
         log.append({"op": "line_number_removed", "detail": f"{len(nums)} leading line numbers", "line": None})
 
+    marks: dict[int, list[str]] = {}  # row -> its callout marks
     for idx, row in enumerate(rows):
         kept = []
         for c in row:
             if _CIRCLED.match(c.ch):
-                annotations.append({"kind": "callout", "text": c.ch, "line": idx})
+                marks.setdefault(idx, []).append(c.ch)
                 log.append({"op": "callout_removed", "detail": f"U+{ord(c.ch):04X}", "line": idx})
             else:
                 kept.append(c)
         rows[idx] = kept
+    # A mark set a little above or below its line's baseline was read as a line of its
+    # own: it belongs to the code line beside it, and is not an empty line (ADR-110).
+    near = 0.7 * statistics.median(ln.size for ln in lines)
+    alone = set()
+    for idx in sorted(marks):
+        if rows[idx]:
+            continue
+        beside = [j for j in (idx - 1, idx + 1) if 0 <= j < len(rows) and rows[j] and abs(lines[j].baseline - lines[idx].baseline) <= near]
+        if beside:
+            j = min(beside, key=lambda j: abs(lines[j].baseline - lines[idx].baseline))
+            marks[j] = (marks.get(j, []) + marks[idx]) if j < idx else (marks[idx] + marks.get(j, []))
+            alone.add(idx)
+    if alone:
+        keep = [i for i in range(len(rows)) if i not in alone]
+        marks = {keep.index(i): m for i, m in marks.items() if i not in alone}
+        highlight = {keep.index(i) for i in highlight if i in keep} if highlight else highlight
+        rows, lines = [rows[i] for i in keep], [lines[i] for i in keep]
 
     nonempty = [r for r in rows if r]
     if not nonempty:
@@ -521,6 +554,8 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
                 out_lines.append("")
         if highlight and idx in highlight:
             annotations.append({"kind": "highlight", "text": "", "line": len(out_lines)})  # output line index
+        for mark in marks.get(idx, ()):
+            annotations.append({"kind": "callout", "text": mark, "line": len(out_lines)})  # output line index
         s: list[str] = []
         prev = None
         for c in row:
@@ -1232,6 +1267,7 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     lines = list(remaining)
 
     h, v, other, rects = _page_paths(page)
+    drawn_rules = list(h)
     seen_rules = False
     if scan_rules and not (h or v):
         # a scan has no drawn paths: its rules are the ones seen in the page picture
@@ -1919,6 +1955,18 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         close_block(current_kind or "paragraph")
         if line_items:
             regions = _split_like_items(regions, line_items)
+    # a rule right over a listing opens it and one right under closes it: the listing
+    # does not come from the page before or run on to the next (ADR-111)
+    for rg in regions:
+        if rg.kind != "code":
+            continue
+        l, b, r, t = rg.box
+        across = [ln for ln in drawn_rules if ln[2] - ln[0] >= 0.3 * pw and ln[0] < r and ln[2] > l]
+        rg.extra["ruled"] = [side for side, near in (("over", lambda y: t - 2 <= y <= t + LISTING_RULE), ("under", lambda y: b - LISTING_RULE <= y <= b + 2))
+                             if any(near((ln[1] + ln[3]) / 2) for ln in across)]
+        box = rg.extra.get("container")
+        if box is not None and "command_box" not in rg.extra:  # a command box is held by its rules
+            rg.extra["boxed"] = (max(0.0, box[3] - t), max(0.0, b - box[1]))
     return regions
 
 
@@ -2739,6 +2787,10 @@ def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
             logical, sig, off_grid = _reconstruct_code(rg.lines, log, ann, rg.extra.get("cw_hint"), rg.extra.get("highlight"))
         if rg.extra.get("open"):
             log.append({"op": "other", "detail": OPEN_BOX[rg.extra["open"]], "line": None})
+        for side in rg.extra.get("ruled", ()):
+            log.append({"op": "other", "detail": LISTING_RULED[side], "line": None})
+        if rg.extra.get("boxed"):
+            log.append({"op": "other", "detail": f"{LISTING_BOXED}: {rg.extra['boxed'][0]:.1f} over, {rg.extra['boxed'][1]:.1f} under", "line": None})
         n_ascii = sum(1 for ln in rg.lines for c in ln.chars if c.ch.isascii())
         uncertain = n_ascii and off_grid / n_ascii > 0.02
         if uncertain:

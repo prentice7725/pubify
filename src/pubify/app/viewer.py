@@ -132,7 +132,11 @@ function layout(where) {
   }
   st.textContent = css();
   const {w} = size();
+  d.documentElement.style.minWidth = "";
   pages = S.mode === "page" ? Math.max(1, Math.ceil((d.documentElement.scrollWidth - 2) / w)) : 1;
+  // the columns end short of a whole screen: without this the last page cannot be scrolled
+  // all the way and shows shifted to the right
+  if (S.mode === "page") d.documentElement.style.minWidth = `${pages * w}px`;
   place(where);
 }
 

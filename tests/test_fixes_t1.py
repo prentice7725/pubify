@@ -623,3 +623,66 @@ def test_a_title_page_that_is_mostly_picture_is_one_picture_of_the_page():
     assert ir["sections"][0]["block_ids"] == ["a1", "p1-leaf"]
     small = book(260)                                   # pictures under a quarter of the page: a leaf of words
     assert frontmatter.picture_leaves(small) == [] and len(small["blocks"]) == 6
+
+
+# ------------------------------------------------- callout numbers, a listing over two pages (ADR-125)
+
+
+def test_a_number_in_its_own_face_at_the_end_of_a_code_line_is_a_callout(tmp_path):
+    """A digit printed over a disc at the right of the line is a mark of that line; a
+    number of the code itself, in the code's face, stays."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    pdf = tmp_path / "marks.pdf"
+    c = canvas.Canvas(str(pdf), pagesize=A4)
+    _para(c, 780, "Before")
+    code = [("apiVersion: batch/v1beta1", "1"), ("kind: CronJob", "2"), ("metadata:", None), ("  name: batch-app", "3"),
+            ("spec:", None), ("  replicas: 2", None), ("  retries:        10", "4")]
+    for k, (text, mark) in enumerate(code):
+        y = 700 - 14 * k
+        c.setFont("Courier", 10)
+        c.drawString(60, y, text)
+        if mark:
+            c.circle(403, y + 3, 5, fill=1)
+            c.setFont("Helvetica-Bold", 8)
+            c.drawString(401, y, mark)
+    _para(c, 560, "After")
+    c.save()
+    blocks = extract(pdf)["ir"]["blocks"]
+    listing = next(b for b in blocks if b["kind"] == "code")["content"]
+    assert listing["logical_text"] == "".join(text + "\n" for text, _ in code)
+    assert [(a["line"], a["text"]) for a in listing["annotations"] if a["kind"] == "callout"] == [(0, "1"), (1, "2"), (3, "3"), (6, "4")]
+
+
+def _listing(bid, page, left, text):
+    b = _blk(bid, "code", page, "", 100, 200)
+    b["source_spans"][0]["bbox"][0] = left
+    b["content"] = {"logical_text": text, "observed_text": text, "annotations": [], "leading_whitespace_signature": [],
+                    "normalization_log": [{"op": "indent_from_geometry", "detail": f"cell width 5.00pt, left {left:.2f}pt", "line": None}]}
+    return b
+
+
+def test_the_rest_of_a_listing_keeps_its_depth_over_the_page_break():
+    """Each part is laid out from its own leftmost glyph; the listings of a bound book
+    begin at 70 on one side and at 100 on the other. A second part that begins at 150
+    is ten cells deep."""
+    others = [_listing(f"o{k}", page, left, "x\n") for k, (page, left) in enumerate([(10, 70.0), (12, 70.0), (14, 70.0), (16, 85.0), (11, 100.0), (13, 100.0), (15, 100.0)])]
+    sides = cleanup._code_left({"blocks": others})
+    assert sides == {0: 70.0, 1: 100.0}
+    a, b = _listing("a", 2, 70.0, "spec:\n  env:\n"), _listing("b", 3, 150.0, "- name: X\n\n  value: 1\n")
+    assert cleanup._carry_indent(sides, a, b) == 10
+    assert b["content"]["logical_text"] == "          - name: X\n\n            value: 1\n" and a["content"]["logical_text"] == "spec:\n  env:\n"
+    # both parts where listings begin, a side of the book that does not say, a part off the grid: as read
+    assert cleanup._carry_indent(sides, _listing("a", 2, 70.0, "x\n"), _listing("b", 3, 100.0, "y\n")) == 0
+    assert cleanup._carry_indent({0: 70.0}, _listing("a", 2, 70.0, "x\n"), _listing("b", 3, 150.0, "y\n")) == 0
+    assert cleanup._carry_indent(sides, _listing("a", 2, 70.0, "x\n"), _listing("b", 3, 152.4, "y\n")) == 0
+    # numbered lines set the left by their gutter: nothing to go by
+    numbered = _listing("b", 3, 150.0, "y\n")
+    numbered["content"]["normalization_log"].append({"op": "line_number_removed", "detail": "1 leading line numbers", "line": None})
+    assert cleanup._carry_indent(sides, _listing("a", 2, 70.0, "x\n"), numbered) == 0
+    # the first part is the deep one: it moves in
+    a, b = _listing("a", 2, 80.0, "  deep\n"), _listing("b", 3, 100.0, "top\n")
+    assert cleanup._carry_indent(sides, a, b) == -2 and a["content"]["logical_text"] == "    deep\n" and b["content"]["logical_text"] == "top\n"
+    # too few listings on a side to say where they begin
+    assert cleanup._code_left({"blocks": others[:2] + others[4:]}) == {1: 100.0}

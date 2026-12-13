@@ -120,6 +120,14 @@ def test_wide_table_gets_row_cards(synthetic_dir):
     assert "<dt>項目</dt><dd>replicas</dd>" in body
 
 
+def test_a_table_is_written_alone_without_a_picture_of_itself(synthetic_dir):
+    ir = _ir(synthetic_dir, [1])
+    t = next(b for b in ir["blocks"] if b["kind"] == "table")
+    out = render(ir, synthetic_dir / "text_mixed.pdf")
+    assert f'<table id="{t["id"]}"' in out.body and "table-original" not in out.body
+    assert not [a for a in out.assets if t["id"] in a.name]
+
+
 # ------------------------------------------------------------------ cache, batch
 
 

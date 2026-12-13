@@ -543,6 +543,26 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
             else:
                 kept.append(c)
         rows[idx] = kept
+    # A plain number at the end of a line, in a face no other glyph of the listing is
+    # set in and at least two cells clear of the code: a callout drawn as a digit over
+    # a disc. It is a mark of its line, not code padded out to its column (ADR-125).
+    tails: dict[int, list[Char]] = {}
+    for idx, row in enumerate(rows):
+        k = len(row)
+        while k > 0 and len(row) - k < 2 and row[k - 1].ch.isdigit() and row[k - 1].font == row[-1].font:
+            k -= 1
+        tail = row[k:]
+        if not tail or (k and (row[k - 1].font == tail[0].font or tail[0].box[0] - row[k - 1].box[2] < 2 * cw)):
+            continue
+        tails[idx] = tail
+    mark_fonts = {c.font for tail in tails.values() for c in tail}
+    code_fonts = {c.font for idx, row in enumerate(rows) for c in row[:len(row) - len(tails.get(idx, ()))]}
+    # (a single line with a number after it is a term and its page, not a marked listing)
+    if len(rows) > 1 and mark_fonts and code_fonts and not (mark_fonts & code_fonts):
+        for idx, tail in tails.items():
+            marks.setdefault(idx, []).append("".join(c.ch for c in tail))
+            log.append({"op": "callout_removed", "detail": "number in a face of its own at the end of the line", "line": idx})
+            rows[idx] = rows[idx][:len(rows[idx]) - len(tail)]
     # A mark set a little above or below its line's baseline was read as a line of its
     # own: it belongs to the code line beside it, and is not an empty line (ADR-110).
     near = 0.7 * statistics.median(ln.size for ln in lines)

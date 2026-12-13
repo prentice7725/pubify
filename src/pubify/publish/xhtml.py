@@ -7,8 +7,8 @@ block by block. Rules:
 * code: ``logical_text`` verbatim in ``<pre><code>``; a circled callout is shown at
   the end of its line by the style sheet (ADR-110), line numbers are dropped (they
   are not content);
-* figures and tables: the original page region is rendered and cropped; tables
-  get a semantic ``<table>`` *and* the original crop (ARCHITECTURE D3);
+* figures: the original page region is rendered and cropped; a table is written
+  as a semantic ``<table>`` alone, without its crop (ADR-124);
 * a figure without extracted text that covers most of a page is flagged as
   text-in-image (O-09 interim policy: image fallback + review);
 * every source page starts with a ``doc-pagebreak`` marker (R-13).
@@ -363,30 +363,29 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                         marks[a["line"]] = marks.get(a["line"], "") + a["text"]
                 lang = f' data-lang="{_esc(c["language"])}"' if c.get("language") else ""
                 parts.append(f'<pre class="{cls}" id="{bid}"{lang} {src}><code>{code_lines_html(c["logical_text"], hl, marks)}</code></pre>')
-            elif kind in ("figure", "table"):
-                photo = kind == "figure" and c.get("origin") in ("raster", "mixed")
+            elif kind == "table":
+                # the table alone: its crop beside it read as the table printed twice (ADR-124)
+                parts.append(_table(b, bid, src, captions_for.get(b["id"])))
+            elif kind == "figure":
+                photo = c.get("origin") in ("raster", "mixed")
                 data = cropper.crop(span["page_index"], span["bbox"], photo=photo, without_text=bool(c.get("without_text")))
                 png = data.startswith(b"\x89PNG")
                 name = f"img/{b['id']}.{'png' if png else 'jpg'}"
                 out.assets.append(Asset(name, data, "image/png" if png else "image/jpeg"))
                 cap = captions_for.get(b["id"])
-                if kind == "figure":
-                    x0, y0, x1, y1 = span["bbox"]
-                    text_in_image = not c.get("alt") and (x1 - x0) * (y1 - y0) > 0.6 * page_area.get(span["page_index"], 1)
-                    if text_in_image:
-                        out.review_blocks.append(b["id"])
-                    alt = c.get("alt") or (cap["content"]["text"] if cap else "figure")
-                    figcap = (f'<figcaption id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</figcaption>'
-                              if cap else "")
-                    cls = ' class="text-in-image"' if text_in_image else ""
-                    if "cover_page" in b["provenance"]["transforms"]:
-                        cls = ' class="cover"'
-                    elif "leaf_page" in b["provenance"]["transforms"]:
-                        cls = ' class="page"'
-                    parts.append(f'<figure id="{bid}"{cls} {src}><img src="{name}" alt="{_esc(alt)}"/>{figcap}</figure>')
-                else:
-                    parts.append(_table(b, bid, src, cap))
-                    parts.append(f'<figure class="table-original"><img src="{name}" alt="original table image"/></figure>')
+                x0, y0, x1, y1 = span["bbox"]
+                text_in_image = not c.get("alt") and (x1 - x0) * (y1 - y0) > 0.6 * page_area.get(span["page_index"], 1)
+                if text_in_image:
+                    out.review_blocks.append(b["id"])
+                alt = c.get("alt") or (cap["content"]["text"] if cap else "figure")
+                figcap = (f'<figcaption id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</figcaption>'
+                          if cap else "")
+                cls = ' class="text-in-image"' if text_in_image else ""
+                if "cover_page" in b["provenance"]["transforms"]:
+                    cls = ' class="cover"'
+                elif "leaf_page" in b["provenance"]["transforms"]:
+                    cls = ' class="page"'
+                parts.append(f'<figure id="{bid}"{cls} {src}><img src="{name}" alt="{_esc(alt)}"/>{figcap}</figure>')
             elif kind == "footnote":
                 parts.append(_footnote(c, bid, src))
             else:

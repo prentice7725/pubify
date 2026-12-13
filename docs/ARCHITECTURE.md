@@ -153,7 +153,7 @@ PDF (read-only)
 
 ### D3. Table Guard
 
-- 표 extraction raw cell matrix와 원본 crop 이미지는 둘 다 보존한다.
+- 표 extraction raw cell matrix와 원본 crop 이미지는 둘 다 보존한다. 갱신(2026-12-12): EPUB에는 표만 싣고 crop은 싣지 않는다(ADR-124). 대조는 뷰어와 검수 화면에서 한다.
 - Markdown `|` 테이블만으로 colspan/rowspan을 표현하기 어려우므로 HTML table IR을 우선 사용.
 - **좁은 표**: semantic `<table>` + `<th scope>`.
 - **넓은 표**: 개요 이미지/원문 링크 + row-card view. 카드에는 원래의 열 헤더를 반복해 의미를 잃지 않도록 한다.

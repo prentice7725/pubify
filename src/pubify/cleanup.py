@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import re
+import statistics
 import unicodedata
 
 _ORDER = {"PASS": 0, "NOT_EVALUATED": 1, "NOT_APPLICABLE": 1, "REVIEW_REQUIRED": 2, "FAIL": 3}
@@ -353,6 +354,63 @@ def join_code_across_pages(ir: dict) -> int:
     return joined
 
 
+_CELLS = re.compile(r"cell width ([\d.]+)pt, left ([\d.]+)pt")
+
+
+def _grid(b: dict) -> tuple[float, float] | None:
+    """(cell width, left) of the grid a listing was laid on, when it has one of its own
+    that starts at its code: line numbers set the left by their gutter instead."""
+    log = b["content"].get("normalization_log") or []
+    if any(e.get("op") == "line_number_removed" for e in log):
+        return None
+    m = _CELLS.search(next((e.get("detail") or "" for e in log if e.get("op") == "indent_from_geometry"), ""))
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def _code_left(ir: dict) -> dict[int, float]:
+    """Where listings begin on even and on odd pages (bound books mirror their margins):
+    the left that most listings of that side share, when at least three and half of them do."""
+    lefts: dict[int, list[float]] = {0: [], 1: []}
+    for b in ir["blocks"]:
+        g = _grid(b) if b["kind"] == "code" else None
+        if g:
+            lefts[b["source_spans"][0]["page_index"] % 2].append(round(g[1], 1))
+    sides = {}
+    for side, xs in lefts.items():
+        if xs:
+            x = max(set(xs), key=xs.count)
+            if xs.count(x) >= max(3, 0.5 * len(xs)):
+                sides[side] = x
+    return sides
+
+
+def _carry_indent(sides: dict[int, float], a: dict, b: dict) -> int:
+    """Set the second part of a listing in the columns of the first (ADR-125).
+
+    Each part was laid on a grid that starts at its own leftmost glyph, so a part that
+    holds only the deep end of the listing lost that depth. Both parts say where their
+    grid starts; the listings of the book say where one starts on a page of that side.
+    Returns the cells added to the second part (negative: to the first).
+    """
+    ga, gb = _grid(a), _grid(b)
+    pa, pb = a["source_spans"][0]["page_index"], b["source_spans"][0]["page_index"]
+    if not ga or not gb or pa % 2 not in sides or pb % 2 not in sides or abs(gb[0] - ga[0]) > 0.05 * ga[0]:
+        return 0
+    cw = ga[0]
+    cells = ((gb[1] - sides[pb % 2]) - (ga[1] - sides[pa % 2])) / cw
+    n = round(cells)
+    if n == 0 or abs(n) > 40 or abs(cells - n) > 0.15:
+        return 0
+    part = b if n > 0 else a
+    c = part["content"]
+    pad = " " * abs(n)
+    c["logical_text"] = "".join(pad + ln if ln.strip() else ln for ln in c["logical_text"].splitlines(keepends=True))
+    if c.get("leading_whitespace_signature"):
+        c["leading_whitespace_signature"] = [len(x) - len(x.lstrip(" ")) for x in c["logical_text"].split("\n")[:-1]]
+    c["normalization_log"].append({"op": "other", "detail": f"{abs(n)} cells of indentation carried across the page break", "line": None})
+    return n
+
+
 def _append_code(a: dict, b: dict, note: str, drop: tuple = ()) -> None:
     """Code block ``b`` becomes the end of ``a``: text, annotations (their lines moved
     down), log, source spans."""
@@ -541,6 +599,7 @@ def join_listings_across_pages(ir: dict, framed: bool = False, far_room: tuple[f
         return 0
     bottom = sorted(lows.values())[int(0.9 * (len(lows) - 1))]  # where full pages end
     top = sorted(highs.values())[int(0.1 * (len(highs) - 1))]
+    sides = _code_left(ir)
     gone: set[str] = set()
     joined = 0
     i = 0
@@ -576,6 +635,7 @@ def join_listings_across_pages(ir: dict, framed: bool = False, far_room: tuple[f
         if not (by_rules or by_boxes or (at_edges and _unfinished(a["content"]["logical_text"], b["content"]["logical_text"]))):
             i += 1
             continue
+        _carry_indent(sides, a, b)
         _append_code(a, b, "listing joined across a page break")
         gone.add(b["id"])
         joined += 1

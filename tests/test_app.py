@@ -428,3 +428,66 @@ def test_pages_are_named_as_a_pdf_viewer_counts_them():
     for bad in ("", "0", "5-3", "a", "3-"):
         with pytest.raises(model.ModelReviewError):
             model.parse_pages(bad)
+
+
+def test_a_book_is_taken_out_of_the_library_with_all_that_was_made_of_it(synthetic_dir, tmp_path, monkeypatch):
+    """Removing a book deletes its folder (ADR-126): not while it is being worked on,
+    and the same PDF can be added again afterwards as a new book."""
+    import threading
+
+    from pubify import convert as convert_module
+    from pubify.app.server import REMOVED
+
+    lib = _lib(tmp_path)
+    pdf = synthetic_dir / "text_mixed.pdf"
+    with pdf.open("rb") as fh:
+        book_id = lib.add(pdf.name, fh, pdf.stat().st_size)
+    started, go, real = threading.Event(), threading.Event(), convert_module.convert
+
+    def slow(*a, **kw):
+        started.set()
+        assert go.wait(60)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(convert_module, "convert", slow)
+    lib.enqueue(book_id)
+    assert started.wait(60)
+    with pytest.raises(AppError, match="being worked on"):
+        lib.remove(book_id)
+    go.set()
+    lib.wait()
+    assert lib.books()[0]["state"] == "done" and lib.source_page(book_id, 0)
+    server, token = make_server(lib)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        assert _request(port, "POST", f"/api/books/{book_id}/remove")[0] == 403  # no token
+        status, _, body = _request(port, "POST", f"/api/books/{book_id}/remove", body=b"{}", headers={"X-App-Token": token})
+        assert status == 200 and json.loads(body) == {"removed": book_id, "left": None}
+        status, _, body = _request(port, "POST", f"/api/books/{book_id}/remove", body=b"{}", headers={"X-App-Token": token})
+        assert status == 400 and "no such book" in json.loads(body)["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert lib.books() == [] and not (lib.root / book_id).exists() and not lib.sources
+    assert not [p for p in lib.root.iterdir() if p.name.startswith(REMOVED)]
+    with pdf.open("rb") as fh:
+        assert lib.add(pdf.name, fh, pdf.stat().st_size) == book_id
+    assert lib.books()[0]["state"] == "new"
+
+
+def test_what_a_removal_left_behind_is_not_a_book_and_goes_when_the_app_starts(tmp_path):
+    from pubify.app.server import REMOVED
+
+    root = tmp_path / "lib"
+    left = root / f"{REMOVED}0123456789abcdef-aaaa"
+    left.mkdir(parents=True)
+    (left / "book.json").write_text('{"name": "x.pdf", "file": "x.pdf", "added": 1}', encoding="utf-8")
+    lib = Library(root, tables="native")
+    assert lib.books() == [] and not left.exists()
+
+
+def test_the_page_offers_to_remove_a_book_and_says_what_goes():
+    from pubify.app.page import PAGE_HTML
+
+    assert "/remove`" in PAGE_HTML and "되돌릴 수 없습니다" in PAGE_HTML

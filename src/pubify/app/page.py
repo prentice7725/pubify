@@ -44,6 +44,7 @@ PAGE_HTML = r"""<!doctype html>
   dialog #ai-count { width:64px; } dialog #ai-list { flex:1; min-width:140px; }
   dialog .bad { color:var(--bad); min-height:18px; } dialog .actions { display:flex; gap:8px; justify-content:flex-end; margin-top:8px; }
   .actions a.log { font-size:13px; color:var(--muted); align-self:center; }
+  .actions button.remove { margin-left:auto; color:var(--bad); }
   .bar { height:4px; background:#e6e9ee; border-radius:2px; overflow:hidden; }
   .bar div { height:100%; width:30%; background:var(--accent); animation:slide 1.4s infinite ease-in-out; }
   @keyframes slide { 0% { margin-left:-30%; } 100% { margin-left:100%; } }
@@ -297,6 +298,18 @@ function card(b) {
     actions.append(again("변환"));
   }
   if (b.log && b.kind !== "review") actions.append(logLink(b));
+  if (b.state !== "queued" && b.state !== "running") {
+    // the book leaves the library with all that was made of it (ADR-126)
+    const del = el("button", {class: "remove", title: "이 책을 서재에서 지웁니다"}, "삭제");
+    del.onclick = async () => {
+      const made = b.state === "done" ? "변환한 EPUB, 블록 교정과 AI 검수로 고친 내용, " : "";
+      if (!confirm(`'${b.name}'을(를) 서재에서 삭제할까요?\n\n${made}보관 폴더에 복사해 둔 PDF가 함께 지워지고 되돌릴 수 없습니다. 처음 올린 원래 PDF 파일은 그대로 남습니다.`)) return;
+      del.disabled = true;
+      try { const r = await post(`/api/books/${b.id}/remove`); if (r.left) notice(`일부 파일이 사용 중이라 남았습니다. 앱을 다시 시작하면 지워집니다 (${r.left}).`); } catch (e) { notice(e.message); }
+      refresh();
+    };
+    actions.append(del);
+  }
   if (actions.childElementCount) c.append(actions);
   return c;
 }

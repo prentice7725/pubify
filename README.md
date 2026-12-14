@@ -47,7 +47,7 @@ The easiest way is the page in your browser:
 pubify app
 ```
 
-It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions and download the EPUBs; each book shows the pages worth comparing with the PDF and opens them side by side. "휴대폰 화면으로 보기" opens the EPUB in a phone-sized viewer that turns pages (screen size, text size, theme, contents, jump to a page of the PDF); it is a preview in a browser engine, not the reading app on your phone. Books are kept in `~/TechBook` (`--library` to change it).
+It opens a local page (127.0.0.1 only). Drop PDFs on it, follow the conversions and download the EPUBs; each book shows the pages worth comparing with the PDF and opens them side by side. "휴대폰 화면으로 보기" opens the EPUB in a phone-sized viewer that turns pages (screen size, text size, theme, contents, jump to a page of the PDF); it is a preview in a browser engine, not the reading app on your phone. Books are kept in `~/TechBook` (`--library` to change it). "삭제" removes a book from that folder with everything made of it (its copy of the PDF, the EPUB, the corrections); it cannot be undone.
 
 From the command line:
 

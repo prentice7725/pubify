@@ -14,6 +14,7 @@ ever comes from a request; books are addressed by an id made from the PDF's hash
 * ``POST /api/books/<id>/convert``   queue a conversion: profile, tables, ocr, force (token)
 * ``POST /api/books/<id>/review``    start a review server for the book; its URL (token)
 * ``POST /api/books/<id>/cancel``    take the book's job off the queue, or stop its model review (token; ADR-092)
+* ``POST /api/books/<id>/remove``    take the book out of the library: its PDF, its EPUB, its corrections (token; ADR-126)
 * ``POST /api/books/<id>/model-review``  queue a model review of the book: pages (a count) or page_list ("33, 365-369"), recheck (token; ADR-084, ADR-089)
 
 A book lives in ``<library>/<id>/``: the PDF under its own (cleaned) name, ``book.json``
@@ -29,6 +30,7 @@ import json
 import queue
 import re
 import secrets
+import shutil
 import threading
 import time
 import webbrowser
@@ -55,6 +57,8 @@ _CONVERT = re.compile(rf"^/api/books/{_ID}/convert$")
 _REVIEW = re.compile(rf"^/api/books/{_ID}/review$")
 _MODEL_REVIEW = re.compile(rf"^/api/books/{_ID}/model-review$")
 _CANCEL = re.compile(rf"^/api/books/{_ID}/cancel$")
+_REMOVE = re.compile(rf"^/api/books/{_ID}/remove$")
+REMOVED = ".removed-"  # a book's folder on its way out of the library
 REVIEW_PAGES = (4, 60)  # shown to the reviewer in bundles of 15 (review.model.BATCH)
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -98,10 +102,13 @@ class Library:
         self.jobs: dict[str, dict] = {}  # id -> {"state": queued|running|failed, ...}
         self.queue: queue.Queue[str] = queue.Queue()
         self.reviews: dict[str, str] = {}
+        self.review_servers: dict[str, object] = {}  # id -> the review server behind that URL
         self.sources: dict[tuple[str, int], bytes] = {}  # (id, page) -> the source page as shown in the viewer
         self.review_errors: dict[str, str] = {}  # id -> why the last model review stopped
         self.cancels: dict[str, threading.Event] = {}  # id -> set to stop the model review that runs
         self.echo = None  # gets the lines of a conversion's log (``serve`` prints them)
+        for left in self.root.glob(REMOVED + "*"):  # a removal that a file in use cut short
+            shutil.rmtree(left, ignore_errors=True)
         for _ in range(self.workers):
             threading.Thread(target=self._worker, daemon=True).start()
 
@@ -186,7 +193,7 @@ class Library:
     def books(self) -> list[dict]:
         out = []
         for d in self.root.iterdir():
-            if not (d / "book.json").is_file():
+            if d.name.startswith(".") or not (d / "book.json").is_file():
                 continue
             meta = self._meta(d)
             book = {"id": d.name, "name": meta["name"], "added": meta["added"]}
@@ -326,6 +333,31 @@ class Library:
             self.cancels[book_id].set()
             return {"cancelled": "running"}
 
+    def remove(self, book_id: str) -> dict:
+        """Take a book out of the library (ADR-126): its folder with the PDF, the EPUB, the
+        corrections and the reviews. Not while something waits or runs for it. The
+        folder leaves the library in one step (a rename), then is deleted; what a file
+        in use keeps back is deleted when the app next starts."""
+        d = self._dir(book_id)
+        with self.lock:
+            if (self.jobs.get(book_id) or {}).get("state") in ("queued", "running"):
+                raise AppError("the book is being worked on; cancel that first")
+            server = self.review_servers.pop(book_id, None)
+            self.reviews.pop(book_id, None)
+            self.jobs.pop(book_id, None)
+            self.review_errors.pop(book_id, None)
+            for key in [k for k in self.sources if k[0] == book_id]:
+                self.sources.pop(key)
+            gone = self.root / f"{REMOVED}{book_id}-{secrets.token_hex(4)}"
+            try:
+                d.rename(gone)
+            except OSError as exc:
+                raise AppError(f"the book's folder is in use: {exc}") from None
+        if server is not None:
+            threading.Thread(target=lambda: (server.shutdown(), server.server_close()), daemon=True).start()
+        shutil.rmtree(gone, ignore_errors=True)
+        return {"removed": book_id, "left": gone.name if gone.exists() else None}
+
     def _worker(self) -> None:
         while True:
             book_id = self.queue.get()
@@ -459,6 +491,7 @@ class Library:
         url = f"http://127.0.0.1:{server.server_address[1]}/"
         with self.lock:
             self.reviews[book_id] = url
+            self.review_servers[book_id] = server
         return url
 
     def state(self) -> dict:
@@ -634,6 +667,9 @@ def _handler(lib: Library, token: str, port_ref: list[int]):
                 m = _CANCEL.match(path)
                 if m:
                     return self._json(200, lib.cancel(m.group(1)))
+                m = _REMOVE.match(path)
+                if m:
+                    return self._json(200, lib.remove(m.group(1)))
                 m = _MODEL_REVIEW.match(path)
                 if m:
                     return self._json(202, lib.enqueue_model_review(m.group(1), pages=payload.get("pages", 12), page_list=payload.get("page_list"),

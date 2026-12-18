@@ -801,6 +801,10 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
         # no bookmarks: chapters and the navigation come from the printed TOC
         outline_items = frontmatter.outline_from_toc(ir)
         front["outline_from_toc"] = len(outline_items)
+        if not outline_items:
+            # nor a printed TOC that could be read: the headings its chapters open with (ADR-127)
+            outline_items = frontmatter.outline_from_openers(ir)
+            front["outline_from_openers"] = len(outline_items)
 
     if override_doc is not None:
         ledger += apply_overrides(ir, override_doc, held)

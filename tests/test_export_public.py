@@ -38,10 +38,12 @@ def test_only_committed_files_are_copied_and_a_failed_check_leaves_the_target(tm
     (src / "notes.md").write_text("about Secret Book\n", encoding="utf-8")  # new, not committed
     (src / "src" / "a.py").write_text("x = 2  # Secret Book\n", encoding="utf-8")  # changed, not committed
     (dest / ".git").mkdir(parents=True)
+    (dest / ".venv" / "Scripts").mkdir(parents=True)
+    (dest / ".venv" / "Scripts" / "python.exe").write_text("the target's own", encoding="utf-8")
     (dest / "old.txt").write_text("from the last export", encoding="utf-8")
 
     assert tool.export(dest, src) == 0
-    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == ["README.md", "src/a.py"]
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == [".venv/Scripts/python.exe", "README.md", "src/a.py"]
     assert (dest / "src" / "a.py").read_text(encoding="utf-8") == "x = 1\n" and (dest / ".git").is_dir()
     assert "notes.md" in capsys.readouterr().out  # said, not copied
 

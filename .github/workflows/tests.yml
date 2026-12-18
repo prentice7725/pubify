@@ -1,0 +1,30 @@
+# Runs the tests on every pull request and on what lands on main.
+# EPUBCheck, pandoc, Docling and Playwright are not installed here: the tests that
+# need them are skipped, as they are on a machine without them.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    # the public copy only: a private copy of this repository does not spend its minutes here
+    if: ${{ !github.event.repository.private }}
+    runs-on: windows-latest  # where the project is developed
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run pytest -q

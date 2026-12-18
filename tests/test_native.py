@@ -449,6 +449,28 @@ def test_code_comments_in_a_cjk_face_stay_in_the_listing(tmp_path):
     c.save()
     pdf = tmp_path / "tf.pdf"
     pdf.write_bytes(buf.getvalue())
+    # The Japanese face is not embedded: the reader draws it with a font of the machine,
+    # and the glyph boxes the rules go by are that font's. Without a Japanese font there
+    # (a bare server) the boxes are another face's and say nothing about the rules.
+    import ctypes
+
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw_c
+
+    doc = pdfium.PdfDocument(pdf)
+    text_page = doc[0].get_textpage()
+    page = text_page.raw
+    widths = {}
+    for i in range(raw_c.FPDFText_CountChars(page)):
+        ch = chr(raw_c.FPDFText_GetUnicode(page, i))
+        if ch in "出義":
+            l, r, b, t = (ctypes.c_double() for _ in range(4))
+            raw_c.FPDFText_GetCharBox(page, i, l, r, b, t)
+            widths[ch] = (round(r.value - l.value, 1), round(t.value - b.value, 1))
+    text_page.close()
+    doc.close()
+    if not all(7.0 <= w <= 10.0 and 7.0 <= h <= 10.0 for w, h in widths.values()) or len(widths) < 2:
+        pytest.skip(f"no Japanese font here for the face that is not embedded: glyph boxes {widths}")
     blocks = extract(pdf)["ir"]["blocks"]
     codes = [b["content"]["logical_text"] for b in blocks if b["kind"] == "code"]
     assert len(codes) == 1, codes

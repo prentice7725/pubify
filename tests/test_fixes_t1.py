@@ -686,3 +686,31 @@ def test_the_rest_of_a_listing_keeps_its_depth_over_the_page_break():
     assert cleanup._carry_indent(sides, a, b) == -2 and a["content"]["logical_text"] == "    deep\n" and b["content"]["logical_text"] == "top\n"
     # too few listings on a side to say where they begin
     assert cleanup._code_left({"blocks": others[:2] + others[4:]}) == {1: 100.0}
+
+
+# ------------------------------------------------- chapters of a book without bookmarks or a TOC (ADR-127)
+
+
+def _opener(bid, page, text, x=83.0, y=98.0, kind="heading"):
+    b = _blk(bid, kind, page, text, y, 11.0)
+    b["source_spans"][0]["bbox"][0] = x
+    return b
+
+
+def test_headings_that_open_their_pages_at_the_same_place_are_the_chapters():
+    from pubify import frontmatter
+    from pubify.structure import build_sections
+
+    blocks = [_blk("pic", "figure", 0, "", 70, 600), _blk("f1", "paragraph", 1, "A note before the story.", 80),
+              _opener("c1", 2, "Chapter the first"), _blk("t1", "paragraph", 2, PROSE, 140),
+              _blk("n", "page_artifact", 3, "12", 20), _opener("c2", 3, "Chapter the second", x=84.5, y=97.0), _blk("t2", "paragraph", 3, PROSE, 140),
+              _opener("h", 4, "A heading lower on its page", y=75.0), _blk("t3", "paragraph", 4, PROSE, 140),
+              _blk("t4", "paragraph", 5, PROSE, 80), _opener("mid", 5, "A heading inside the text"),
+              _opener("c3", 6, "Afterword"), _blk("t5", "paragraph", 6, PROSE, 140)]
+    ir = _ir(blocks)
+    items = frontmatter.outline_from_openers(ir)
+    assert [(it["title"], it["page_index"], it["level"]) for it in items] == [("Chapter the first", 2, 0), ("Chapter the second", 3, 0), ("Afterword", 6, 0)]
+    sections = build_sections(ir, items)
+    assert [(s["id"], s["block_ids"][0]) for s in sections] == [("sec-front", "pic"), ("sec-0001", "c1"), ("sec-0002", "c2"), ("sec-0003", "c3")]
+    # two such headings say nothing about how the book is made
+    assert frontmatter.outline_from_openers(_ir([b for b in blocks if b["id"] != "c3"])) == []

@@ -559,6 +559,35 @@ def outline_from_toc(ir: dict) -> list[dict]:
     return out
 
 
+OPENER_SPOT = 3.0  # points: chapter titles set at the same place on their pages are this close
+MIN_OPENERS = 3
+
+
+def outline_from_openers(ir: dict) -> list[dict]:
+    """Outline items for a book with neither bookmarks nor a printed TOC to go by (a
+    novel whose contents page is a picture): the headings its chapters open with.
+
+    The book's own make-up tells them from other headings: each is the first thing on
+    its page, and they all stand at the same place on the page. Three or more headings
+    like that are the chapters; fewer say nothing (ADR-127)."""
+    first: dict[int, dict] = {}
+    for b in ir["blocks"]:
+        if b["kind"] != "page_artifact":
+            first.setdefault(b["source_spans"][0]["page_index"], b)
+    tops = [b for b in first.values() if b["kind"] == "heading" and len(b["source_spans"]) == 1
+            and b["source_spans"][0].get("bbox") and (b["content"].get("text") or "").strip()]
+    best: list[dict] = []
+    for a in tops:
+        ax, ay = a["source_spans"][0]["bbox"][:2]
+        group = [b for b in tops if abs(b["source_spans"][0]["bbox"][0] - ax) <= OPENER_SPOT and abs(b["source_spans"][0]["bbox"][1] - ay) <= OPENER_SPOT]
+        if len(group) > len(best):
+            best = group
+    if len(best) < MIN_OPENERS:
+        return []
+    return [{"title": b["content"]["text"].strip(), "level": 0, "page_index": b["source_spans"][0]["page_index"]}
+            for b in sorted(best, key=lambda b: b["source_spans"][0]["page_index"])]
+
+
 def _toc_rows(ir: dict, pdf_path: Path, outline_items: list[dict]) -> dict[int, list[Row]]:
     """The printed TOC pages and their rows: from a page titled "Contents" (or one the
     outline names so), the pages that read as TOC rows."""

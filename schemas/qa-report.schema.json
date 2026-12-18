@@ -201,6 +201,8 @@
         "toc_pages": {"type": "array", "items": {"type": "integer"}},
         "toc_entries": {"type": "integer", "minimum": 0},
         "toc_entries_linked": {"type": "integer", "minimum": 0},
+        "outline_from_toc": {"type": "integer", "minimum": 0, "description": "Chapters taken from the printed TOC of a PDF without bookmarks (F-33)."},
+        "outline_from_openers": {"type": "integer", "minimum": 0, "description": "Chapters taken from the headings they open with, when neither bookmarks nor a printed TOC say (ADR-127)."},
         "picture_leaves": {"type": "array", "items": {"type": "integer"}, "description": "Front-matter leaves shown as one picture of the page (ADR-123)."}
       }
     },

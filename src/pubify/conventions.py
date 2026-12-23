@@ -7,17 +7,14 @@ whole book, and the rules that depend on one ask for it.
 
 Each convention is a small record: ``value`` (what the rules use), ``source``
 ("measured", or "given" when ``<book folder>.conventions.json`` sets it) and the counts
-it was decided from. The file beside the book folder holds only what a person (or, later,
-a model that looked at sample pages) decided otherwise, e.g.::
+it was decided from. The file beside the book folder holds only what was decided
+otherwise, e.g.::
 
     {"listing_rules": "framed"}
 
-The records of a conversion are in its QA report under ``conventions``.
-
-What counting leaves open (``mixed``, or too few listings to count) a model can settle
-from pictures of sample pages (``probe``, ADR-114). It picks one of the values declared
-here and nothing else; its answer goes to the same file, under ``decided_by`` who said
-so and on what pages, and a value a person wrote there is never replaced.
+A file may also hold ``decided_by``: who set each value, where a model that looked at
+sample pages did (ADR-114). The records of a conversion are in its QA report under
+``conventions``.
 """
 from __future__ import annotations
 
@@ -39,19 +36,6 @@ BADGE_SIZE = 0.1        # a badge is set this much smaller or larger than the co
 BADGE_OPENS_CODE = 0.5  # of the listings a word heads, the share whose next line is set deeper: the word is code
 ALLOWED = {"listing_rules": LISTING_RULES, "listing_boxes": LISTING_BOXES, "listing_badges": LISTING_BADGES}
 DECIDED_BY = "decided_by"  # in the file: who set each value (a model's answers; a person's have no entry)
-UNDECIDED = ("mixed", "unknown")
-SAMPLE_PAGES = 8
-# what a model is asked, per convention: the question and what each value it may answer means
-QUESTIONS = {
-    "listing_rules": {
-        "question": "이 책은 바탕색이나 테두리 상자에 담기지 않은 코드 목록(예제 코드, 명령과 출력)을 어떻게 싣는가? 상자에 담긴 목록은 세지 않는다. 표본 쪽의 코드 목록마다 바로 위와 바로 아래에 가로선이 있는지 본다.",
-        "options": {
-            "framed": "코드 목록은 위아래 가로선 사이에 실린다(제목 아래에 여는 선, 끝에 닫는 선). 본문 속 한두 줄짜리 명령만 선이 없는 것은 여기에 든다.",
-            "open": "코드 목록에 가로선을 쓰지 않는다(바탕색 상자나 들여쓰기만으로 구분한다).",
-            "mixed": "가로선 사이에 실린 목록과 선이 없는 목록이 둘 다 흔하다.",
-        },
-    },
-}
 
 
 class ConventionsError(ValueError):
@@ -237,133 +221,3 @@ def measure(ir: dict, given: dict | None = None) -> dict:
             rec["measured"] = rec["value"]
         rec.update(value=value, source="given")
     return out
-
-
-# --------------------------------------------------------------------- asking a model
-
-
-def undecided(records: dict) -> list[str]:
-    """The conventions counting left open: mixed, or (with listings in the book) too few to count."""
-    out = []
-    for name, rec in records.items():
-        if rec.get("source") == "given" or name not in QUESTIONS:
-            continue
-        counts = rec.get("counts", {})
-        # a handful of listings outside boxes beside a book of boxed ones is no habit to ask about
-        if rec["value"] == "mixed" or (rec["value"] == "unknown" and counts.get("listings", 0) > 0 and not counts.get("in_a_box")):
-            out.append(name)
-    return out
-
-
-def sample_pages(ir: dict, n: int = SAMPLE_PAGES) -> list[int]:
-    """Pages to show for the listing conventions: spread over the book, each with a
-    listing of some length that begins and ends on it (a listing whole, with whatever
-    stands over and under it)."""
-    by_page: dict[int, int] = {}
-    for b in ir["blocks"]:
-        pages = {s["page_index"] for s in b["source_spans"]}
-        if b["kind"] == "code" and len(pages) == 1 and b["content"].get("line_count", 0) >= 3:
-            p = next(iter(pages))
-            by_page[p] = max(by_page.get(p, 0), b["content"]["line_count"])
-    pool = sorted(by_page)
-    if len(pool) <= n:
-        return pool
-    return sorted({pool[round(k * (len(pool) - 1) / (n - 1))] for k in range(n)})
-
-
-def bundle(book: Path, pdf: Path, out: Path, names: list[str]) -> dict:
-    """What the model looks at: pictures of the sample pages and ``questions.json``."""
-    import pypdfium2 as pdfium
-
-    ir = json.loads((Path(book) / "content.json").read_text(encoding="utf-8"))["ir"]
-    records = json.loads((Path(book) / "qa-report.json").read_text(encoding="utf-8")).get("conventions") or {}
-    pages = sample_pages(ir)
-    out.mkdir(parents=True, exist_ok=True)
-    doc = pdfium.PdfDocument(str(pdf))
-    try:
-        for p in pages:
-            doc[p].render(scale=1.5).to_pil().convert("RGB").save(out / f"page_{p + 1:04d}.png")
-    finally:
-        doc.close()
-    questions = {"pages": [{"page": p + 1, "image": f"page_{p + 1:04d}.png"} for p in pages],
-                 "conventions": [{"name": name, **QUESTIONS[name], "counted": records.get(name, {}).get("counts", {}),
-                                  "counted_value": records.get(name, {}).get("value")} for name in names]}
-    (out / "questions.json").write_text(json.dumps(questions, ensure_ascii=False, indent=1), encoding="utf-8")
-    return questions
-
-
-def accept(answers: list, names: list[str], pages: list[int]) -> tuple[dict, list[dict]]:
-    """The answers that can be used, ``{name: {"value", "evidence", "pages"}}``, and the
-    refused ones with the reason. An answer names a convention that was asked, gives one
-    of its declared values, and says on which of the shown pages it was seen."""
-    ok: dict[str, dict] = {}
-    refused = []
-    for a in answers:
-        name, value = (a.get("name"), a.get("value")) if isinstance(a, dict) else (None, None)
-        seen = [p for p in (a.get("pages") or []) if isinstance(p, int)] if isinstance(a, dict) else []
-        if name not in names:
-            refused.append({"answer": a, "reason": "not a convention that was asked"})
-        elif name in ok:
-            refused.append({"answer": a, "reason": "answered twice"})
-        elif value not in QUESTIONS[name]["options"]:
-            refused.append({"answer": a, "reason": f"value must be one of {', '.join(QUESTIONS[name]['options'])}"})
-        elif not seen or any(p not in pages for p in seen):
-            refused.append({"answer": a, "reason": "pages must name the shown pages the answer was seen on"})
-        else:
-            ok[name] = {"value": value, "evidence": str(a.get("evidence") or "")[:400], "pages": seen}
-    return ok, refused
-
-
-def save_decisions(out_dir: Path, decided: dict, model: str) -> dict:
-    """Write a model's answers beside the book. A value a person set (one with no
-    ``decided_by`` entry) stays. Returns what was written, ``{name: value}``."""
-    path = given_path(out_dir)
-    doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    who = doc.setdefault(DECIDED_BY, {})
-    written = {}
-    for name, rec in decided.items():
-        if name in doc and name not in who:
-            continue  # a person's
-        doc[name] = rec["value"]
-        who[name] = {"by": "model", "model": model, "evidence": rec["evidence"], "pages": rec["pages"]}
-        written[name] = rec["value"]
-    if not who:
-        del doc[DECIDED_BY]
-    if written:
-        path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    return written
-
-
-def prompt(bundle_dir: Path, answers: Path) -> str:
-    return (Path(__file__).with_name("review") / "conventions.md").read_text(encoding="utf-8") + (
-        f"\n\n## 이번 요청\n\n- 묶음 폴더: {bundle_dir}\n- 답을 쓸 경로: {answers}\n")
-
-
-def probe(book: Path, pdf: Path, work: Path, ask_all: bool = False, model: str = "sonnet", run=None) -> dict:
-    """Ask a model about the conventions counting left open (all of them with
-    ``ask_all``), from pictures of sample pages, and keep its usable answers beside the
-    book. Nothing is converted here: the next conversion of the book reads the file.
-
-    Returns ``{"asked", "pages", "decided", "refused", "changed"}``; ``changed`` are the
-    conventions whose value now differs from the one the book was built with."""
-    import shutil
-
-    from pubify.review import model as review_model
-
-    book, work = Path(book), Path(work)
-    records = json.loads((book / "qa-report.json").read_text(encoding="utf-8")).get("conventions") or {}
-    names = [n for n in records if n in QUESTIONS] if ask_all else undecided(records)
-    result = {"asked": names, "pages": [], "decided": {}, "refused": [], "changed": []}
-    if not names:
-        return result
-    shutil.rmtree(work, ignore_errors=True)
-    questions = bundle(book, pdf, work / "bundle", names)
-    result["pages"] = [p["page"] for p in questions["pages"]]
-    if not result["pages"]:
-        return result  # no listing to show
-    answers = work / "answers.json"
-    doc = (run or review_model.run_reviewer)(work, work / "bundle", answers, model=model, prompt=prompt(work / "bundle", answers), key="answers")
-    decided, result["refused"] = accept(doc.get("answers", []), names, result["pages"])
-    result["decided"] = save_decisions(book, decided, model)
-    result["changed"] = [n for n, v in result["decided"].items() if v != records[n]["value"]]
-    return result

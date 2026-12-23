@@ -259,13 +259,16 @@ def _boxed_page(pdf: pdfium.PdfDocument, page: dict, blocks: list[dict], out: Pa
         for span in b["source_spans"]:
             if span["page_index"] != page["page_index"]:
                 continue
-            x0, y0, x1, y1 = (v * s for v in span["bbox"])
+            ax, ay, bx, by = (v * s for v in span["bbox"])
+            # a box may reach over the page edge or be given upside down: the picture takes neither
+            x0, x1, y0, y1 = min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
             color = BOX.get(b["kind"], "#000000")
             draw.rectangle((x0, y0, x1, y1), outline=color, width=2)
             label = f"{b['id']} {b['kind']}"
             tw = draw.textlength(label, font=font)
-            draw.rectangle((x0, max(0, y0 - 20), x0 + tw + 6, y0), fill=color)
-            draw.text((x0 + 3, max(0, y0 - 20)), label, fill="white", font=font)
+            top = max(0, y0 - 20)
+            draw.rectangle((x0, top, x0 + tw + 6, top + 20), fill=color)
+            draw.text((x0 + 3, top), label, fill="white", font=font)
     img.save(out)
 
 
@@ -413,7 +416,43 @@ def translate(ir: dict, corrections: list[dict], author: str, start: int = 1) ->
             if at <= 0 or text.count(cut) != 1:
                 refuse("before_text must occur exactly once, after the start of the block")
                 continue
+            # what the two parts are, when they are not what the block was: a title run into
+            # the text under it is cut off and made a heading in one correction. The second
+            # part has no id yet; the split gives it "<id>s1".
+            parts = (("first_kind", bid, text[:at]), ("second_kind", f"{bid}s1", text[at:]))
+            wrong = next((f"{field} must be one of {', '.join(KINDS)}" for field, _i, _t in parts
+                          if c.get(field) is not None and c[field] not in KINDS), None)
+            wrong = wrong or next((f"{field} would hide {len(t.strip())} characters of text" for field, _i, t in parts
+                                   if c.get(field) == "page_artifact" and len(t.strip()) > HIDE_MAX), None)
+            if wrong or b["kind"] in ("figure", "table", "code"):
+                refuse(wrong or "only text blocks can be split")
+                continue
             ov.update(block_id=bid, at=at)
+            out.append(ov)
+            for letter, (field, part_id, _t) in zip("ab", parts):
+                if c.get(field) and c[field] != b["kind"]:
+                    kind_ov = {"id": f"m-{n}{letter}", "action": "set_kind", "block_id": part_id, "kind": c[field],
+                               "reason": ov["reason"], "author": author}
+                    if part_id == bid:
+                        kind_ov["target"] = ov["target"]
+                    out.append(kind_ov)
+            continue
+        elif action == "add_space":
+            # a word space lost where the source broke the line ("기업에" / "일임"): the reviewer marks
+            # the place with "|" in a few characters copied from the block. Nothing but spaces is added.
+            text, marks = b["content"].get("text"), c.get("at")
+            marks = [marks] if isinstance(marks, str) else marks or []
+            new = text if text is not None and b["kind"] != "code" else None
+            for m in marks if new is not None else []:
+                left, _, right = m.partition("|") if isinstance(m, str) else ("", "", "")
+                if not left.strip() or not right.strip() or "|" in right or left[-1].isspace() or right[0].isspace() or new.count(left + right) != 1:
+                    new = None
+                    break
+                new = new.replace(left + right, f"{left} {right}")
+            if new is None or not marks:
+                refuse('at must list places as "…before|after…", each copied from the text of a text block and found there once')
+                continue
+            ov.update(action="replace_text", block_id=bid, text=new)
         elif action == "drop":
             if b["kind"] in ("figure", "table"):
                 # their content is not in ``_text`` (cells, a picture): the length check below would let them go

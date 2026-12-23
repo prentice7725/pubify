@@ -511,6 +511,24 @@ def test_marks_drawn_beside_a_figure_join_it_with_their_labels():
     assert [b["id"] for b in ir["blocks"]] == ["p0-d01", "p0-b9"]
 
 
+def test_an_icon_in_a_note_beside_a_figure_is_not_a_part_of_the_figure():
+    """ADR-150: a note is set in a narrow column beside a screenshot, with a small icon in its
+    lines and at its bullet. The icons are the note's: the picture is not cut into its text."""
+    from pubify import figures
+
+    def page(note):
+        fig = _b("p0-d01", "figure", "", (58, 164, 357, 374))
+        fig["content"] = {"asset_id": "p0-d01-img", "origin": "mixed", "alt": ""}
+        ir = {"blocks": [fig, _b("p0-b1", "paragraph", "●", (370, 167, 374, 172))] + ([note] if note else [])}
+        icons = [(368, 219, 375, 227), (377, 164, 387, 174), (409, 180, 416, 188)]
+        return figures._side_parts(ir, fig, icons, ir["blocks"], 537 * 731), _box_of(fig)
+
+    note = _b("p0-b2", "paragraph", "노션은 블록으로 구성되어 있습니다. 각각의 줄 앞에 마우스를 가져다 대면 이 나올 겁니다.", (368, 180, 472, 214))
+    assert page(note) == (False, [58, 164, 357, 374])
+    grew, box = page(None)  # with no text there they are marks at the figure's side
+    assert grew and box[2] == 416
+
+
 def test_a_part_that_runs_into_another_figure_stays_out():
     from pubify import figures
 
@@ -578,7 +596,9 @@ def test_the_drawing_under_a_caption_set_over_it_is_one_figure(tmp_path, monkeyp
     ir = extract(pdf)["ir"]
     assert figures.under_captions(ir, pdf) == 0  # nothing says this book sets captions over figures
     monkeypatch.setattr(figures, "captions_above", lambda ir: True)
-    assert figures.under_captions(ir, pdf) == 1
+    # the engine shows a label that runs out of the drawing whole by itself (ADR-149), so the
+    # notes at the braces may be in the figure already
+    assert figures.under_captions(ir, pdf) in (0, 1)
     blocks = [b for b in ir["blocks"] if b["kind"] != "page_artifact"]
     figs = [b for b in blocks if b["kind"] == "figure"]
     assert len(figs) == 1

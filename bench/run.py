@@ -36,10 +36,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINES_DIR = externals.engines_dir() or ROOT / "engines"  # comparison engines; see pubify.externals
 DOCLING_MODELS = Path(os.environ.get("DOCLING_ARTIFACTS_PATH", Path.home() / ".cache" / "docling" / "models"))
 PANDOC_DIR = ENGINES_DIR / "pandoc" / "pandoc-3.14"
-TIMEOUT = {"native_hybrid": 3600, "native_direct": 600, "native_pandoc": 600, "native": 300, "docling": 1800, "daikeren": 1800, "daikeren_wincwd": 1800, "pdf2epub": 900}
+TIMEOUT = {"native_hybrid": 3600, "native_direct": 600, "native": 300, "docling": 1800, "daikeren": 1800, "daikeren_wincwd": 1800, "pdf2epub": 900}
 ENGINE_VERSIONS = {
-    "native_hybrid": "pubify convert --writer direct --tables hybrid (native IR + Docling tables on candidate pages, EPUBCheck 5.4.0)",
-    "native_direct": "pubify convert --writer direct --tables native (native IR, own EPUB writer, EPUBCheck 5.4.0)",
+    "native_hybrid": "pubify convert --tables hybrid (native IR + Docling tables on candidate pages, EPUBCheck 5.4.0)",
+    "native_direct": "pubify convert --tables native (native IR, own EPUB writer, EPUBCheck 5.4.0)",
+    # the Pandoc writer is gone: saved runs can still be evaluated again (--reuse), new ones cannot be made
     "native_pandoc": "pubify convert --writer pandoc (native IR, pandoc 3.14, EPUBCheck 5.4.0)",
     "native": "pubify 0.0.1",
     "docling": "docling 2.115.0 (docling-core 2.108.0, torch 2.15.0 cpu)",
@@ -47,6 +48,33 @@ ENGINE_VERSIONS = {
     "daikeren_wincwd": "pdf-to-epub 0.1.0 @03f0251, run with cwd at the drive root (Windows path workaround, engine code unchanged)",
     "pdf2epub": "pdf2epub-v2 0.1.0 @139c32f (PyMuPDF 2.1, EbookLib 0.21)",
 }
+# The "native" engine in its child process: the native IR of a PDF written as JSON
+# ({"ir", "issues"}), exit 2 when a block needs review, 4 when the IR fails its schema,
+# 3 when the PDF cannot be read.
+NATIVE_EXTRACT = """\
+import json, os, sys
+from pathlib import Path
+from pubify import exitcodes, schemas
+from pubify.engines.native import extract
+
+src, out = sys.argv[1], sys.argv[2]
+try:
+    result = extract(Path(src), None)
+except Exception as exc:
+    print(f"error: extraction failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    raise SystemExit(exitcodes.INPUT_FAILURE)
+problems = schemas.errors("book-ir", result["ir"])
+with open(out + ".tmp", "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(result, ensure_ascii=False, indent=1) + "\\n")
+os.replace(out + ".tmp", out)
+if problems:
+    print("error: IR failed schema validation: " + "; ".join(problems[:5]), file=sys.stderr)
+    raise SystemExit(exitcodes.VERIFY_FAILURE)
+blocks = result["ir"]["blocks"]
+review = any(b["qa"]["status"] in ("REVIEW_REQUIRED", "FAIL") for b in blocks) or result["issues"]
+print(f"{len(blocks)} blocks, {len(result['issues'])} issues", file=sys.stderr)
+raise SystemExit(exitcodes.REVIEW if review else exitcodes.OK)
+"""
 
 
 def units(selection: dict, split: str) -> list[dict]:
@@ -92,13 +120,12 @@ def run_engine(engine: str, subset: Path, unit: dict, work: Path) -> tuple[dict,
     """Return (run record, view or None)."""
     work.mkdir(parents=True, exist_ok=True)
     lang = unit["book"]["languages"][0]
-    if engine in ("native_direct", "native_pandoc", "native_hybrid"):
+    if engine in ("native_direct", "native_hybrid"):
         env = build_env([Path(sys.executable).parent, Path("C:/Windows/System32"), Path(os.environ.get("JAVA_HOME", "C:/Program Files/Java")) / "bin"] + _java_dirs(),
                         {"TECHBOOK_EPUBCHECK_JAR": os.environ.get("TECHBOOK_EPUBCHECK_JAR", str(ENGINES_DIR / "epubcheck-5.4.0" / "epubcheck.jar"))})
         out = work / "conv"
-        writer = "pandoc" if engine == "native_pandoc" else "direct"
         tables = "hybrid" if engine == "native_hybrid" else "native"
-        res = run([sys.executable, "-m", "pubify", "convert", str(subset), "--out", str(out), "--writer", writer, "--tables", tables], work, env, TIMEOUT[engine])
+        res = run([sys.executable, "-m", "pubify", "convert", str(subset), "--out", str(out), "--tables", tables], work, env, TIMEOUT[engine])
         epub = epub_path(out)
         rec = res.to_dict()
         if (out / "qa-report.json").exists():
@@ -112,7 +139,7 @@ def run_engine(engine: str, subset: Path, unit: dict, work: Path) -> tuple[dict,
     if engine == "native":
         env = build_env([Path(sys.executable).parent])
         out = work / "ir.json"
-        res = run([sys.executable, "-m", "pubify", "extract", str(subset), "--output", str(out)], work, env, TIMEOUT[engine])
+        res = run([sys.executable, "-X", "utf8", "-c", NATIVE_EXTRACT, str(subset), str(out)], work, env, TIMEOUT[engine])
         view = None
         if out.exists():
             data = json.loads(out.read_text(encoding="utf-8"))

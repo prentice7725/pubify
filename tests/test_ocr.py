@@ -475,3 +475,83 @@ def test_a_readable_layer_is_not_sent_to_the_reader(tmp_path, monkeypatch):
     read = native.extract(pdf, ocr_lang="ko")
     assert read["ocr_pages"] == [] and not [i for i in read["issues"] if i["rule"] == "text.unreadable_layer"]
     assert "paragraph" in [b["kind"] for b in read["ir"]["blocks"]]
+
+
+STACK = [("1장", "숲의 나라", "007"), ("2장", "동굴의 수수께끼", "106"), ("3장", "선장의 결단", "219"), ("후기", None, "390")]
+
+
+def _stacked_contents(monkeypatch, entries=STACK):
+    """The reader for a scan whose taller first page is a table of contents set as a
+    stack: every line centred, the page number on a line of its own under the title."""
+    def centred(text, top, crop, height=12.0):
+        width = 9.0
+        x = (crop[0] + crop[2]) / 2 - width * len(text.replace(" ", "")) / 2
+        return ocr.line_from(_items(text.replace(" ", ""), width=width, x=x), text, top, top - height)
+
+    def page_lines(page, crop, lang):
+        lines = []
+        if crop[3] - crop[1] > 590:  # the contents page
+            lines.append(centred("CONTENTS", crop[3] - 50, crop, height=20.0))
+            top = crop[3] - 120
+            for parts in entries:
+                for text in parts:
+                    if text:
+                        lines.append(centred(text, top, crop))
+                        top -= 20
+                top -= 14
+        else:
+            for k, text in enumerate(TEXT):
+                top = crop[3] - 60 - 30 * k
+                lines.append(ocr.line_from(_items(text.replace(" ", ""), width=9.0, x=crop[0] + 45), text, top, top - 12))
+        return lines, {"lines": len(lines), "chars": sum(len(ln.chars) for ln in lines), "mean_score": 0.95, "low_lines": 0, "pictures": []}
+
+    monkeypatch.setattr(ocr, "page_lines", page_lines)
+    monkeypatch.setattr(ocr, "available", lambda: True)
+
+
+def test_the_contents_of_a_scan_set_as_a_stack_are_entries_with_their_pages(tmp_path, monkeypatch):
+    # ADR-128: a scan has no text layer for the rows of its contents to be read from, and
+    # "1장" / "숲의 나라" / "007" came out as one paragraph, "1장숲의 나라007"
+    from pubify import frontmatter
+
+    frontmatter._read_again.cache_clear()
+    sizes = [(600, 840), (600, 800), (600, 800)]
+    imgs = [Image.new("RGB", size, "white") for size in sizes]
+    pdf = tmp_path / "scan.pdf"
+    imgs[0].save(pdf, "PDF", resolution=100, save_all=True, append_images=imgs[1:])
+    _stacked_contents(monkeypatch)
+    out = tmp_path / "book"
+    convert(pdf, out, tables="native", epubcheck=False, ocr="ko")
+    ir = json.loads((out / "content.json").read_text(encoding="utf-8"))["ir"]
+    first = [b for b in ir["blocks"] if b["source_spans"][0]["page_index"] == 0]
+    assert [(b["kind"], b["content"]["text"]) for b in first] == [
+        ("heading", "CONTENTS"), ("list", "1장 숲의 나라"), ("list", "2장 동굴의 수수께끼"), ("list", "3장 선장의 결단"), ("list", "후기")]
+    assert [b["content"]["toc"]["label"] for b in first[1:]] == ["007", "106", "219", "390"]
+    assert {b["content"]["level"] for b in first[1:]} == {0}  # centred lines start where they happen to: no depth
+    qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
+    assert qa["front_matter"]["toc_pages"] == [0] and qa["front_matter"]["toc_entries"] == 4
+    # the same scan converted without the reader has no contents to find, and nothing is read
+    monkeypatch.setattr(ocr, "page_lines", lambda *a: pytest.fail("the reader was called"))
+    assert frontmatter.toc_pages(ir, pdf, []) == set()
+
+
+def test_two_numbers_under_lines_are_not_a_stack_of_entries():
+    from pubify.frontmatter import Row, _stacked
+
+    def row(text, base, left=100.0):
+        r = Row(base=base, size=12.0, text=text)
+        r.add(left, text, [left, base - 12, left + 9 * len(text), base])
+        return r
+
+    rows = [row("들어가며", 100), row("12", 120, 127), row("맺으며", 160), row("48", 180, 118)]
+    assert [r.text for r in _stacked(rows)] == ["들어가며", "12", "맺으며", "48"] and all(r.label is None for r in rows)
+    rows += [row("찾아보기", 220), row("60", 240, 127)]
+    assert [(r.text, r.label) for r in _stacked(rows)] == [("들어가며", "12"), ("맺으며", "48"), ("찾아보기", "60")]
+    # "CHAPTER" over a large "03" is the chapter's number, not a page
+    rows = [row(t, 100 + 20 * k, 100 if k % 2 == 0 else 122) for k, t in enumerate(["CHAPTER", "03", "CHAPTER", "04", "CHAPTER", "05"])]
+    assert [(r.text, r.label) for r in _stacked(rows)] == [(t, None) for t in ["CHAPTER", "03", "CHAPTER", "04", "CHAPTER", "05"]]
+    # and where the entries carry their pages beside them, a number under a line is left alone
+    rows = [row(t, 100 + 20 * k, 100 if k % 2 == 0 else 127) for k, t in enumerate(["들어가며", "12", "맺으며", "48", "찾아보기", "60"])]
+    beside = row("제1절 권한", 240)
+    beside.label = "63"
+    assert [(r.text, r.label) for r in _stacked(rows + [beside])][:2] == [("들어가며", None), ("12", None)]

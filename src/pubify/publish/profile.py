@@ -135,8 +135,12 @@ pre.code span.cl[data-co]::after { content: attr(data-co); position: absolute; r
 /* the badge over a listing that names its language (ADR-116) */
 pre.code[data-lang]::before { content: attr(data-lang); display: block; font-family: sans-serif; font-size: 0.8em; color: #555; text-indent: 0; margin-bottom: 0.3em; }
 li.numbered { list-style: none; }
+li.sub1 { margin-left: 1.4em; list-style-type: circle; }
+li.sub2 { margin-left: 2.8em; list-style-type: square; }
 figure { margin: 0.8em 0; break-inside: avoid; page-break-inside: avoid; text-align: center; }
 figure img { max-width: 100%; height: auto; }
+figure.panels img { vertical-align: top; }
+@media (max-width: 40em) { figure.panels img { display: block; width: auto !important; margin: 0 auto 0.6em; } }
 table { border-collapse: collapse; margin: 0.6em 0; font-size: 0.9em; }
 th, td { border: 1px solid #999; padding: 0.2em 0.4em; vertical-align: top; }
 p.footnote { font-size: 0.8em; }
@@ -167,8 +171,7 @@ aside.boxed { margin: 0.9em 0; padding: 0.5em 0.8em; background: #f0f0f0; border
 aside.boxed > p { orphans: 2; widows: 2; }
 aside.boxed > :first-child { margin-top: 0; }
 aside.boxed > :last-child { margin-bottom: 0; }
-/* a printed table of contents starts a page; its later pages (a list each) run on (ADR-122) */
-ul.printed-toc { break-before: page; page-break-before: always; }
-ul.printed-toc ~ ul.printed-toc { break-before: auto; page-break-before: auto; }
+/* a printed table of contents has its pages to itself, its title with the entries (ADR-122, ADR-128) */
+div.toc-pages { break-before: page; page-break-before: always; break-after: page; page-break-after: always; }
 div.leaf { break-before: page; page-break-before: always; break-after: page; page-break-after: always; }
 """

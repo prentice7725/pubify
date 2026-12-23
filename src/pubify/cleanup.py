@@ -250,6 +250,9 @@ _CHAPTER_START = re.compile(r"^\s*(第\s*\d+\s*[章部]|chapter\s*\d+|part\s*\d+
                             # or an appendix section ("A.1 워크플로 ...")
                             r"|(chapter|part|prologue|epilogue|appendix|부록|프롤로그|에필로그)\b|[A-Z]\.\d+\s)", re.I)
 _BETWEEN = ("page_artifact", "footnote", "figure", "caption")
+_PAGE_REFS = re.compile(r"(?:^|[^\d.])\d{1,4}(?:\s*[,\-–~]\s*\d{1,4})*\s*$")  # "... 문트 2세 77"; not "219, 411, 412,": its numbers go on
+_PICTURE_PAGE = 0.3  # of the page height: less read on a page passed over, and it is not passed over
+_SAME_TYPE = 0.8  # of the larger size: under it two paragraphs are set in different type
 
 
 def _wide(ch: str) -> bool:
@@ -264,14 +267,30 @@ def join_across_pages(ir: dict) -> int:
     first paragraph of the next page; figures, captions, footnotes and running
     heads may sit between them. The join keeps the source's word break: native
     leaves a trailing space when the line ended between words.
+
+    A paragraph goes on in the type it is set in (ADR-142). Text in another size on the
+    next page (the note beside a picture that opens the page) is passed over when the
+    paragraph is in the book's body size, and the body text after it is the one that
+    continues; a paragraph in another size than the body is joined only to its like.
     """
     blocks = ir["blocks"]
     page_of = [b["source_spans"][-1]["page_index"] for b in blocks]
+    heights = {p["page_index"]: p["mediabox"][3] - p["mediabox"][1] for p in ir.get("pages", []) if p.get("mediabox")}
     gone: set[str] = set()
     joined = 0
     # the body's width: a paragraph cut by a page break fills it, however many lines it has
     widths = sorted(_box(b)[2] - _box(b)[0] for b in blocks if b["kind"] == "paragraph" and len(b["content"].get("text", "")) > 80)
     body_width = widths[int(0.9 * (len(widths) - 1))] if widths else 0.0
+    by_size: dict[float, int] = {}
+    for b in blocks:
+        if b["kind"] == "paragraph" and b["content"].get("type_size"):
+            by_size[b["content"]["type_size"]] = by_size.get(b["content"]["type_size"], 0) + len(b["content"].get("text", ""))
+    body_size = max(by_size, key=by_size.get) if by_size else 0.0
+
+    def other_type(x: dict, y: dict, same: float = _SAME_TYPE) -> bool:
+        zx, zy = x["content"].get("type_size"), y["content"].get("type_size")
+        return bool(zx and zy) and min(zx, zy) < same * max(zx, zy)
+
     i = 0
     while i < len(blocks):
         a = blocks[i]
@@ -280,23 +299,47 @@ def join_across_pages(ir: dict) -> int:
             continue
         pa = page_of[i]
         j = i + 1
+        in_body = bool(body_size) and not other_type(a, {"content": {"type_size": body_size}})
         # notes, figures and running heads in between may belong to this page, the next,
-        # or (after an earlier join) the page the paragraph started on
-        while j < len(blocks) and page_of[j] <= pa + 1 and blocks[j]["kind"] in _BETWEEN:
+        # or (after an earlier join) the page the paragraph started on; so may text in
+        # another size, on this page or the next, when the paragraph is body text
+        # a page of nothing but pictures and their notes lies between, too (reach)
+        reach = pa
+        came_over = len(a["source_spans"]) > 1  # joined already: what was passed over stands after it
+        while j < len(blocks) and page_of[j] <= reach + 1 and (blocks[j]["kind"] in _BETWEEN or (
+                in_body and blocks[j]["kind"] == "paragraph" and other_type(a, blocks[j])
+                and (page_of[j] > pa or came_over))):
+            reach = max(reach, page_of[j])
             j += 1
         if j < len(blocks) and page_of[j] <= pa:  # more text follows on the same page
             i += 1
             continue
-        if j >= len(blocks) or page_of[j] != pa + 1 or blocks[j]["kind"] != "paragraph":
+        if j < len(blocks) and page_of[j] > pa + 1:
+            # a page passed over whole is one of pictures: what was passed fills it. Where little
+            # of the page was read, its text is somewhere we did not see, and nothing goes on over it
+            for p in range(pa + 1, page_of[j]):
+                on = [s["bbox"] for k in range(i + 1, j) for s in blocks[k]["source_spans"] if s["page_index"] == p]
+                if p in heights and sum(b[3] - b[1] for b in on) < _PICTURE_PAGE * heights[p]:
+                    j = len(blocks)
+                    break
+        if j >= len(blocks) or not pa < page_of[j] <= max(reach, pa) + 1 or blocks[j]["kind"] != "paragraph":
             i += 1
             continue
         ta, tb = a["content"]["text"], blocks[j]["content"]["text"]
-        if not ta.strip() or not tb.strip() or _SENTENCE_END.search(ta) or _CHAPTER_START.match(tb):
+        if (not ta.strip() or not tb.strip() or _SENTENCE_END.search(ta) or _CHAPTER_START.match(tb)
+                or other_type(a, blocks[j])
+                # over a page of pictures only body text goes on, in the very same size
+                or (page_of[j] > pa + 1 and (other_type(a, blocks[j], 0.97) or other_type(a, {"content": {"type_size": body_size}}, 0.97)))):
             i += 1
             continue
         if len(ta.strip()) <= 40 and len(a["source_spans"]) == 1 and _box(a)[2] - _box(a)[0] < 0.75 * body_width:
             # a short line standing alone (a byline, a title page, a divider title), not
             # the start of a paragraph the next page continues
+            i += 1
+            continue
+        if _PAGE_REFS.search(ta) and _box(a)[2] - _box(a)[0] < 0.75 * body_width:
+            # an entry of an index, in its narrow column: it ends in the pages it points to,
+            # and the next column or page starts another entry (ADR-143)
             i += 1
             continue
         if _BREAK_END.search(ta) and tb[:1].isascii() and tb[:1].islower():
@@ -352,6 +395,70 @@ def join_code_across_pages(ir: dict) -> int:
         joined += 1
     ir["blocks"] = [b for b in blocks if b["id"] not in gone]
     return joined
+
+
+_CONTINUED = re.compile(r"[(（]\s*(?:표\s*)?(?:계속|이어짐|continued|cont\.?|続き|つづき)\s*[)）]\s*$", re.I)
+
+
+def join_tables_across_pages(ir: dict) -> int:
+    """A table that goes on over the page is one table.
+
+    The part on the next page is the first thing on that page, has as many columns and
+    is as wide; only page furniture and footnotes stand between the two. Its rows go
+    under the first part's. Its first row is the header again when it repeats the first
+    part's header (then it is dropped); otherwise it is a row like the others. A table
+    that begins with the first part's first field and other values is the next record
+    of a form (one character sheet to a page) and stays its own table. The caption said
+    again over the second part ("... (계속)") goes with the join (ADR-144)."""
+    blocks = ir["blocks"]
+    gone: dict[str, str] = {}
+    said_again: set[str] = set()
+    for i, a in enumerate(blocks):
+        if a["id"] in gone or a["kind"] != "table":
+            continue
+        while True:
+            pa = a["source_spans"][-1]["page_index"]
+            j = i + 1
+            again = []  # the caption said again over the second part: "표 13.1 ... (계속)"
+            while j < len(blocks) and (blocks[j]["id"] in gone or (
+                    blocks[j]["kind"] in ("page_artifact", "footnote") and blocks[j]["source_spans"][0]["page_index"] <= pa + 1)
+                    or (blocks[j]["kind"] == "caption" and blocks[j]["source_spans"][0]["page_index"] == pa + 1
+                        and _CONTINUED.search(blocks[j]["content"].get("text", "")))):
+                if blocks[j]["kind"] == "caption":
+                    again.append(blocks[j]["id"])
+                j += 1
+            b = blocks[j] if j < len(blocks) else None
+            if b is None or b["kind"] != "table" or b["source_spans"][0]["page_index"] != pa + 1:
+                break
+            ca, cb = a["content"], b["content"]
+            wa = a["source_spans"][-1]["bbox"][2] - a["source_spans"][-1]["bbox"][0]
+            wb = b["source_spans"][0]["bbox"][2] - b["source_spans"][0]["bbox"][0]
+            if ca["n_cols"] != cb["n_cols"] or abs(wa - wb) > 0.03 * max(wa, wb):
+                break
+            row_text = lambda c, r: [x.get("text", "").split() for x in sorted(c["cells"], key=lambda x: x["col"]) if x["row"] == r]  # noqa: E731
+            has_header = any(x.get("is_header") for x in ca["cells"] if x["row"] == 0)
+            repeated = has_header and row_text(ca, 0) == row_text(cb, 0)
+            if not repeated and row_text(ca, 0)[:1] == row_text(cb, 0)[:1] and row_text(ca, 0)[:1] != [[]]:
+                break  # the same first field with other values: the next record of a form, a table of its own
+            shift = ca["n_rows"] - (1 if repeated else 0)
+            for x in cb["cells"]:
+                if repeated and x["row"] == 0:
+                    continue
+                ca["cells"].append(dict(x, row=x["row"] + shift, is_header=False))
+            ca["n_rows"] = shift + cb["n_rows"]
+            ca["has_merged_cells"] = bool(ca.get("has_merged_cells") or cb.get("has_merged_cells"))
+            a["source_spans"] = a["source_spans"] + [dict(sp, order=len(a["source_spans"]) + k) for k, sp in enumerate(b["source_spans"])]
+            a["provenance"]["transforms"] = sorted(set(a["provenance"]["transforms"]) | {"joined_across_pages"})
+            if b["qa"]["status"] == "REVIEW_REQUIRED":
+                a["qa"] = b["qa"]
+            gone[b["id"]] = a["id"]
+            said_again.update(again)
+    if gone:
+        for blk in blocks:
+            if blk["kind"] == "caption" and blk["content"].get("target_block_id") in gone:
+                blk["content"]["target_block_id"] = gone[blk["content"]["target_block_id"]]
+        ir["blocks"] = [blk for blk in blocks if blk["id"] not in gone and blk["id"] not in said_again]
+    return len(gone)
 
 
 _CELLS = re.compile(r"cell width ([\d.]+)pt, left ([\d.]+)pt")
@@ -565,6 +672,18 @@ def _unfinished(first: str, second: str) -> bool:
     return depth > 0 or last[:1] in (" ", "\t") or start[:1] in (" ", "\t") or start.lstrip()[:1] in _CLOSERS
 
 
+_NUMBER = re.compile(r"(?m)^\s*(\d+)[:.](?:\s|$)")
+
+
+def _numbers_go_on(a: dict, b: dict) -> bool:
+    """Do the line numbers of listing ``b`` go on from those of ``a``? The numbers were
+    taken off the code; the text as it was observed still has them, the first after
+    the rest of a line the page end cut, when there is one."""
+    last = [an["text"] for an in a["content"].get("annotations", []) if an.get("kind") == "line_number"]
+    m = _NUMBER.search(b["content"].get("observed_text", ""))
+    return bool(last and m and int(m.group(1)) == int(re.sub(r"\D", "", last[-1])) + 1)
+
+
 PAGE_EDGE = 36.0  # pt from the edge of the text area: a listing this close runs to (or from) the edge
 
 
@@ -632,7 +751,7 @@ def join_listings_across_pages(ir: dict, framed: bool = False, far_room: tuple[f
         # text on both pages: under the last line of the first part, over the first of the second
         box_a, box_b = listing_box(a), listing_box(b)
         by_boxes = far_room is not None and box_a is not None and box_b is not None and box_a[1] >= far_room[1] and box_b[0] >= far_room[0]
-        if not (by_rules or by_boxes or (at_edges and _unfinished(a["content"]["logical_text"], b["content"]["logical_text"]))):
+        if not (by_rules or by_boxes or (at_edges and (_unfinished(a["content"]["logical_text"], b["content"]["logical_text"]) or _numbers_go_on(a, b)))):
             i += 1
             continue
         _carry_indent(sides, a, b)
@@ -763,6 +882,36 @@ def icon_marks(ir: dict) -> int:
         keep.append(b)
     ir["blocks"] = keep
     return moved
+
+
+def caption_tags(ir: dict) -> int:
+    """The file a listing is from, set on a line of its own between the caption and the
+    listing ("File  part5/chapter15/main.tf", at the right): it belongs to the caption, as
+    it does where it was read on the caption's line. One short line with no sentence in
+    it, that starts to the right of the caption's start; it goes after the caption's
+    text. Returns the number joined (ADR-146)."""
+    blocks = ir["blocks"]
+    at = {b["id"]: i for i, b in enumerate(blocks)}
+    gone: set[str] = set()
+    for i, cap in enumerate(blocks):
+        j = at.get(cap["content"].get("target_block_id")) if cap["kind"] == "caption" else None
+        if j != i + 2 or blocks[j]["kind"] != "code":
+            continue
+        tag = blocks[i + 1]
+        text = tag["content"].get("text", "").strip()
+        cb, tb = _box(cap), _box(tag)
+        if (tag["kind"] != "paragraph" or len(tag["source_spans"]) != 1 or tag["source_spans"][0]["page_index"] != cap["source_spans"][0]["page_index"]
+                or not text or len(text) > 80 or _SENTENCE_END.search(text) or tb[3] - tb[1] > 2 * (cb[3] - cb[1])
+                or tb[0] < cb[0] + 0.25 * (cb[2] - cb[0])):
+            continue
+        base = cap["content"]["text"]
+        cap["content"]["text"] = base.rstrip() + "  " + text
+        cap["source_spans"] = cap["source_spans"] + [dict(sp, order=len(cap["source_spans"]) + k) for k, sp in enumerate(tag["source_spans"])]
+        cap["provenance"]["transforms"] = sorted(set(cap["provenance"]["transforms"]) | {"tag_joined"})
+        gone.add(tag["id"])
+    if gone:
+        ir["blocks"] = [b for b in blocks if b["id"] not in gone]
+    return len(gone)
 
 
 def captions_across_pages(ir: dict) -> int:

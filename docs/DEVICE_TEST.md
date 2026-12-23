@@ -1,6 +1,6 @@
 # iPhone Apple Books 실기기 확인 (리더 축)
 
-`pubify convert`가 만든 EPUB(`<책 이름>.epub`)을 실제 iPhone의 Apple Books에서 읽고 결과를 기록하는 절차다. 이 확인이 있어야 실행 상태(`run-status.json`)의 `reader` 축이 `NOT_TESTED`에서 바뀐다. 브라우저 화면 캡처(`bench/mobile_check.py`)는 이것을 대신하지 않는다.
+`pubify convert`가 만든 EPUB(`<책 이름>.epub`)을 실제 iPhone의 Apple Books에서 읽고 결과를 적어 두는 절차다. 결과를 실행 상태(`run-status.json`)에 기록하는 명령은 없어서 `reader` 축은 `NOT_TESTED`로 남는다. 브라우저 화면 캡처(`bench/mobile_check.py`)는 이것을 대신하지 않는다.
 
 ## 1. EPUB을 iPhone으로 옮기기
 
@@ -13,7 +13,7 @@ Windows에서는 AirDrop을 쓸 수 없다. 다음 중 하나를 쓴다.
 
 ## 2. 확인할 설정
 
-아래 조합을 최소 두 가지 확인한다. 결과 파일의 `settings`에 실제로 본 조합을 적는다.
+아래 조합을 최소 두 가지 확인한다. 결과에 실제로 본 조합을 적는다.
 
 - 글자 크기 작게(기본보다 2단계 작게), 세로, 밝은 테마
 - 글자 크기 크게(기본보다 3단계 크게), 세로, 어두운 테마
@@ -36,39 +36,14 @@ Windows에서는 AirDrop을 쓸 수 없다. 다음 중 하나를 쓴다.
 | R11 | 어두운 테마에서 코드 배경·글자가 읽힌다 | 코드 1곳 |
 | R12 | 쪽 이동(원본 쪽 번호)으로 원하는 쪽 근처로 갈 수 있다 | Books의 쪽 이동이 지원되는 경우 |
 
-해당하지 않으면 `NOT_APPLICABLE`로 둔다. 하나라도 `FAIL`이면 전체 `status`도 `FAIL`이다.
+해당하지 않는 항목은 해당 없음으로 둔다. 하나라도 실패하면 그 빌드의 결과는 실패다.
 
 ## 4. 결과 기록
 
-아래 내용을 `reader-test.json`으로 저장한다. `epub_sha256`은 확인한 바로 그 파일의 해시다. PowerShell에서 다음 명령으로 구한다.
+결과는 직접 적어 둔다: 기기와 iOS 버전, 본 설정 조합, 항목별 결과(통과·실패·해당 없음)와 실패한 위치, 확인한 날짜. 어느 빌드를 봤는지 알 수 있게 확인한 바로 그 파일의 해시도 함께 적는다. PowerShell에서 다음 명령으로 구한다.
 
 ```powershell
 (Get-FileHash -Algorithm SHA256 "output\books\<책 폴더>\<책 이름>.epub").Hash.ToLower()
 ```
 
-```json
-{
-  "schema": "techbook.reader-test",
-  "schema_version": "0.2",
-  "epub_sha256": "<위에서 구한 값>",
-  "device": "iPhone 15",
-  "os": "iOS 26.1",
-  "app": "Apple Books",
-  "settings": ["font S, portrait, light", "font L, portrait, dark"],
-  "checks": [
-    {"id": "R01", "status": "PASS"},
-    {"id": "R04", "status": "FAIL", "note": "Go 예제 들여쓰기가 한 칸 밀림", "page_or_location": "ch006 4.3"}
-  ],
-  "status": "FAIL",
-  "tester": "reader-1",
-  "tested_at": "2026-11-26"
-}
-```
-
-그다음 기록한다.
-
-```powershell
-uv run pubify record-reader "output\books\<책>" --result reader-test.json
-```
-
-다른 빌드의 해시이면 기록을 거부한다. `verified`는 실행 COMPLETE, 규격 PASS, 충실도 PASS(미해결 critical 0), 리더 PASS가 모두 맞을 때만 true가 된다.
+책을 다시 변환하면 해시가 달라지므로 앞의 결과는 새 빌드의 결과가 아니다.

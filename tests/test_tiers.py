@@ -164,5 +164,5 @@ def test_criteria_are_written_down():
     for word in ("techbook-tiers.json", "kept-pdf.json", "0.25", "0.15", "h1", "Yomu", "READER_CHECKLIST.md"):
         assert word in section, word
     checklist = (ROOT / "docs" / "READER_CHECKLIST.md").read_text(encoding="utf-8")
-    for word in ("Yomu", "Apple Books", "리디북스", "1등급", "2등급", "record-reader"):
+    for word in ("Yomu", "Apple Books", "리디북스", "1등급", "2등급"):
         assert word in checklist, word

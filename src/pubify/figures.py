@@ -343,6 +343,76 @@ def under_captions(ir: dict, pdf: Path) -> int:
     return made
 
 
+def boxed_over_captions(ir: dict, pdf: Path) -> int:
+    """A drawing made of boxes with words in them, over its figure caption (ADR-129).
+
+    A flow chart set as rectangles with a line of text in each and arrows typed as
+    characters has no part the engine takes for a picture: each rectangle is a frame
+    round text, and the words come out as one paragraph ("식별·평가된 리스크▼ Q1. … ─ 예
+    ─▶"). When a figure caption has no figure, table or listing over it, and between
+    the running text above and the caption there are drawn shapes with only narrow text
+    among them, all of it is the figure the caption names, shown as one picture."""
+    if captions_above(ir):
+        return 0
+    by_page: dict[int, list[dict]] = {}
+    for b in ir["blocks"]:
+        if len({s["page_index"] for s in b["source_spans"]}) == 1:
+            by_page.setdefault(b["source_spans"][0]["page_index"], []).append(b)
+    geo = {p["page_index"]: p for p in ir["pages"]}
+    todo = {pi: [b for b in blocks if b["kind"] == "caption" and FIGURE_CAPTION.match(b["content"].get("text", ""))]
+            for pi, blocks in by_page.items()}
+    made = 0
+    doc = None
+    try:
+        for pi, captions in todo.items():
+            blocks = by_page[pi]
+            body_w = max((_box(b)[2] - _box(b)[0] for b in blocks if b["kind"] == "paragraph"), default=0.0)
+            shapes = None
+            for cap in captions:
+                above = [b for b in blocks if b is not cap and b["kind"] != "page_artifact" and _box(b)[3] <= _box(cap)[1] + 2]
+                if not above or body_w <= 0:
+                    continue
+                if max(above, key=lambda b: _box(b)[3])["kind"] in ("figure", "table", "code", "caption"):
+                    continue  # the caption has its figure
+                walls = [b for b in above if b["kind"] == "heading" or (b["kind"] in _TEXT and _box(b)[2] - _box(b)[0] >= 0.8 * body_w)]
+                top = max((_box(b)[3] for b in walls), default=None)
+                bottom = _box(cap)[1]
+                if top is None or not 30 <= bottom - top <= 0.6 * geo[pi]["canonical_height"]:
+                    continue
+                members = [b for b in above if _box(b)[1] >= top - 2]
+                if (not members or any(b["kind"] not in _TEXT for b in members)
+                        or sum(len(b["content"].get("text", "")) for b in members) > MAX_NOTE_TEXT
+                        # lines of text nearly as wide as the column are running text between two
+                        # icons; one such line is a note or a row of headings in the drawing
+                        or any(_box(b)[2] - _box(b)[0] >= 0.65 * body_w and _box(b)[3] - _box(b)[1] >= 2.2 * (_box(cap)[3] - _box(cap)[1])
+                               for b in members)):
+                    continue
+                if shapes is None:
+                    doc = doc or pdfium.PdfDocument(str(pdf))
+                    page = doc[pi]
+                    try:
+                        m = user_to_canonical(crop_box(page), page.get_rotation())
+                        _, _, other, rects = native._page_paths(page)
+                        shapes = [bbox_to_canonical(m, it[:4]) for it in list(other) + list(rects)]
+                    finally:
+                        page.close()
+                drawn = [sh for sh in shapes if top - 2 <= (sh[1] + sh[3]) / 2 <= bottom + 2
+                         and min(sh[2] - sh[0], sh[3] - sh[1]) >= 6 and sh[2] - sh[0] < 0.95 * geo[pi]["canonical_width"]]
+                if len(drawn) < 3:
+                    continue
+                hull = _union(drawn)
+                reach = (hull[0] - NEAR, hull[1] - NEAR, hull[2] + NEAR, hull[3] + NEAR)
+                if any(preservation._inter(_box(b), reach) < 0.5 * max(preservation._area(_box(b)), 1e-6) for b in members):
+                    continue  # text beside the shapes, not among them
+                region = [round(v, 2) for v in _union(drawn + [_box(b) for b in members])]
+                _join(ir, pi, blocks, members, region, cap)
+                made += 1
+    finally:
+        if doc is not None:
+            doc.close()
+    return made
+
+
 def _join(ir: dict, pi: int, blocks: list[dict], members: list[dict], region: list, caption: dict | None) -> set[str]:
     """Make one figure of the members over the region; returns the ids of the blocks it replaced."""
     members.sort(key=lambda b: (round(_box(b)[1] / 6), _box(b)[0]))
@@ -489,6 +559,10 @@ def _side_parts(ir: dict, fig: dict, parts: list, on_page: list[dict], page_area
     def label(b):
         return b["kind"] in _TEXT and len((b["content"].get("text") or "").strip()) <= 6
 
+    # running text that stands beside the figure, within its height: a note in the next column
+    # (a few words there are a label with a leader line to the figure)
+    column = [_box(b) for b in others if b["kind"] in _TEXT and len((b["content"].get("text") or "").strip()) > 30
+              and start[1] <= (_box(b)[1] + _box(b)[3]) / 2 <= start[3] and (_box(b)[0] >= start[2] - 2 or _box(b)[2] <= start[0] + 2)]
     grew = True
     while grew:
         grew = False
@@ -505,9 +579,13 @@ def _side_parts(ir: dict, fig: dict, parts: list, on_page: list[dict], page_area
                 continue
             if any(center_in(new, b) and not center_in(region, b) and not label(b) for b in others):
                 continue  # it would take in running text, a table, code or another figure
-            if any(b["kind"] == "figure" and min(new[2], _box(b)[2]) - max(new[0], _box(b)[0]) > 2
-                   and min(new[3], _box(b)[3]) - max(new[1], _box(b)[1]) > 2 for b in others):
+            def into(box, b):
+                return min(box[2], _box(b)[2]) - max(box[0], _box(b)[0]) > 2 and min(box[3], _box(b)[3]) - max(box[1], _box(b)[1]) > 2
+
+            if any(b["kind"] == "figure" and into(new, b) for b in others):
                 continue  # or run into another figure (the arrow between two pictures)
+            if any(c[0] - 8 <= (s[0] + s[2]) / 2 <= c[2] + 8 for c in column):
+                continue  # the part stands in a text beside the figure (an icon in a note's line, its bullet: ADR-150)
             region, grew = new, True
     if region == start:
         return False

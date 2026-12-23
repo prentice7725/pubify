@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv not installed")
 def test_the_wheel_carries_the_schemas_and_declares_pillow(tmp_path):
     subprocess.run(["uv", "build", "--wheel", "--out-dir", str(tmp_path), str(ROOT)], check=True, capture_output=True)
@@ -24,6 +25,7 @@ def test_the_wheel_carries_the_schemas_and_declares_pillow(tmp_path):
     assert "License-Expression: Apache-2.0" in meta
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv not installed")
 def test_the_installed_wheel_converts_a_book_from_the_command_line(tmp_path, synthetic_dir):
     # the wheel was only looked into; nothing ran from an install of it

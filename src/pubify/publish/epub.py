@@ -1,23 +1,16 @@
-"""EPUB 3 writers: the direct writer (default, ADR-016) and Pandoc (comparison).
+"""The EPUB 3 writer (ADR-016), from the rendered spine documents.
 
-Both take the same rendered spine documents.
-
-* direct: we write mimetype/container/OPF/nav ourselves; block ids,
-  ``doc-pagebreak`` markers, a hierarchical toc and a ``page-list`` nav survive
-  exactly; zip timestamps are fixed so the same input gives the same bytes.
-  The package also carries dc:creator, a cover image (EPUB 3 ``cover-image``
-  plus the EPUB 2 ``meta name="cover"``) and an NCX: some readers refuse a
-  book without them ("missing metadata", F-19).
-* pandoc: the documents concatenated into one HTML through
-  ``pandoc -f html -t epub3``; Pandoc rebuilds the package (ids may change).
+We write mimetype/container/OPF/nav ourselves; block ids, ``doc-pagebreak``
+markers, a hierarchical toc and a ``page-list`` nav survive exactly; zip
+timestamps are fixed so the same input gives the same bytes. The package also
+carries dc:creator, a cover image (EPUB 3 ``cover-image`` plus the EPUB 2
+``meta name="cover"``) and an NCX: some readers refuse a book without them
+("missing metadata", F-19).
 """
 from __future__ import annotations
 
 import hashlib
 import html
-import shutil
-import subprocess
-import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -162,34 +155,6 @@ def write_direct(out: Path, docs: list[SpineDoc], toc: list[tuple[int, str, str]
         for name in sorted(assets):
             _zip_write(z, f"EPUB/{name}", assets[name][0], compress=False)
     tmp.replace(out)
-
-
-def write_pandoc(out: Path, docs: list[SpineDoc], title: str, lang: str, pandoc: Path, timeout: float = 600,
-                 css: str | None = None) -> dict:
-    """Return {"returncode", "stderr"}; failures are recorded by the caller."""
-    if pandoc is None or not Path(pandoc).is_file():
-        return {"returncode": 127, "stderr": "pandoc not found: set TECHBOOK_PANDOC or put pandoc on the PATH"}
-    out = out.resolve()  # pandoc runs in a temporary directory
-    work = Path(tempfile.mkdtemp(prefix="pubify-pandoc-"))
-    try:
-        for d in docs:
-            for a in d.rendered.assets:
-                p = work / a.name
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(a.data)
-        (work / "style.css").write_text(css if css is not None else CSS, encoding="utf-8")
-        body = "\n".join(d.rendered.body for d in docs)
-        (work / "content.html").write_text(
-            f'<!DOCTYPE html><html lang="{_esc(lang)}"><head><meta charset="UTF-8"/><title>{_esc(title)}</title></head><body>\n{body}\n</body></html>',
-            encoding="utf-8")
-        cmd = [str(pandoc), "content.html", "--from=html", "--to=epub3", "--css=style.css", "--toc", "--toc-depth=2",
-               f"--metadata=title:{title}", f"--metadata=lang:{lang}", "--resource-path=.", "-o", str(out)]
-        proc = subprocess.run(cmd, cwd=work, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
-        return {"returncode": proc.returncode, "stderr": proc.stderr[-2000:]}
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"returncode": None, "stderr": f"{type(exc).__name__}: {exc}"}
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 def now_modified() -> str:

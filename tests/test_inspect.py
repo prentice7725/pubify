@@ -1,10 +1,8 @@
-"""`pubify inspect` preflight tests (FR-001, FR-018, review v0.2 R-04/R-06/R-07/R-14)."""
+"""Preflight (`inspect_pdf`) tests (FR-001, FR-018, review v0.2 R-04/R-06/R-07/R-14)."""
 from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
-import sys
 
 import pytest
 
@@ -94,34 +92,3 @@ def test_report_does_not_leak_absolute_path(synthetic_dir):
 def test_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         inspect_pdf(tmp_path / "nope.pdf")
-
-
-def _run_cli(*args):
-    return subprocess.run([sys.executable, "-m", "pubify", *map(str, args)], capture_output=True, text=True, encoding="utf-8")
-
-
-def test_cli_writes_output_atomically_and_returns_exit_code(synthetic_dir, tmp_path):
-    out = tmp_path / "out" / "inspect.json"
-    proc = _run_cli("inspect", synthetic_dir / "mixed.pdf", "--output", out)
-    assert proc.returncode == 2, proc.stderr
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["classification"]["kind"] == "mixed"
-    assert not list(out.parent.glob("*.tmp"))
-
-
-def test_cli_stdout_mode(synthetic_dir):
-    proc = _run_cli("inspect", synthetic_dir / "text_mixed.pdf")
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["schema"] == "techbook.preflight"
-
-
-def test_cli_missing_file_exit_3(tmp_path):
-    proc = _run_cli("inspect", tmp_path / "missing.pdf")
-    assert proc.returncode == 3
-
-
-def test_cli_does_not_overwrite_input(synthetic_dir):
-    src = synthetic_dir / "text_mixed.pdf"
-    proc = _run_cli("inspect", src, "--output", src)
-    assert proc.returncode == 3
-    assert _sha(src) == inspect_pdf(src)["input"]["sha256_before"]

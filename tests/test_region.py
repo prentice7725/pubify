@@ -130,6 +130,7 @@ def test_table_region_without_docling_takes_cells_from_text(pdf, tmp_path, monke
     assert c["crop_asset_id"] == "p2-ov-0001-crop"
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not hybrid.available(), reason="Docling not installed")
 def test_table_region_takes_cells_from_docling(pdf, tmp_path):
     _, ir, _ = _build(pdf, tmp_path / "b", _overrides(pdf, {"action": "set_region", "page_index": 2, "bbox": TABLE, "region_kind": "table"}))

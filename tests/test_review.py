@@ -250,7 +250,7 @@ def test_rebuild_options_of_a_report_from_before_the_build_record(tmp_path):
     report = {"pages": [0, 2], "writer": "direct", "tables_hybrid": {"mode": "hybrid"}, "tier": {"applied": 1},
               "profile": {"name": "compact", "sha256": "0" * 64}}
     (tmp_path / "qa-report.json").write_text(json.dumps(report), encoding="utf-8")
-    assert rebuild_options(tmp_path) == {"pages": [0, 2], "writer": "direct", "tables": "hybrid", "title": None, "authors": None,
+    assert rebuild_options(tmp_path) == {"pages": [0, 2], "tables": "hybrid", "title": None, "authors": None,
                                          "profile": "compact", "tier": 1, "tiers_file": None, "force": True, "ocr": None}
     report["profile"]["name"] = "my-own-file"  # a profile file that is not recorded cannot be loaded again
     (tmp_path / "qa-report.json").write_text(json.dumps(report), encoding="utf-8")

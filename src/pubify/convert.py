@@ -14,7 +14,7 @@ Outputs (staged, then the output directory is replaced as a whole):
 (the EPUB is named after the PDF file name; `epub_path(out_dir)` finds it)
 
 Axes: conformance = EPUBCheck; fidelity = golden pages in scope (else
-NOT_EVALUATED); reader = NOT_TESTED until `pubify record-reader`. Exit codes:
+NOT_EVALUATED); reader = NOT_TESTED (no command records a device reading). Exit codes:
 2 preview/review, 3 input failure, 4 a structural or fidelity check failed,
 0 only when the run is verified.
 """
@@ -37,12 +37,12 @@ import pypdfium2 as pdfium
 
 from pubify import __version__, exitcodes, schemas
 from pubify.cache import StageCache, code_version
-from pubify import cleanup, conventions, externals, figures, frontmatter, notes, progress, regions, scripts, tiers, xrefs
+from pubify import cleanup, conventions, figures, frontmatter, notes, progress, regions, scripts, tiers, xrefs
 from pubify.engines import hybrid
 from pubify.engines import ocr as ocr_engine
 from pubify.engines import native as native_engine
 from pubify.preflight import inspect_pdf, sha256_file
-from pubify.publish.epub import SpineDoc, identifier, write_direct, write_pandoc
+from pubify.publish.epub import SpineDoc, identifier, write_direct
 from pubify.publish import profile as style_profile
 from pubify.publish.xhtml import _Cropper, _xml_id, render
 from pubify.qa import preservation
@@ -51,7 +51,6 @@ from pubify.qa.fidelity import evaluate as golden_fidelity
 from pubify.qa.fidelity import load_golden
 from pubify.structure import build_sections, documents, heading_levels
 
-DEFAULT_PANDOC = externals.pandoc()  # only for --writer pandoc
 NATIVE_VERSION = code_version(Path(native_engine.__file__))
 OCR_VERSION = code_version(Path(ocr_engine.__file__))
 
@@ -603,10 +602,6 @@ def _resolve_note_links(docs: list[SpineDoc]) -> None:
 # ----------------------------------------------------------------------------- convert
 
 
-class RestyleError(ValueError):
-    pass
-
-
 def book_language(pre: dict, ir: dict) -> str:
     """The book's language: the dominant script from preflight, not detection order."""
     shares = pre["classification"]["languages"]
@@ -625,7 +620,7 @@ def _profile_spec(profile: str | Path | None) -> str | None:
 
 def rebuild_options(book_dir: Path) -> dict:
     """The ``convert`` arguments that build a converted book again the way it was built
-    (ADR-074), from its QA report: pages, writer, table mode, and the title, authors,
+    (ADR-074), from its QA report: pages, table mode, and the title, authors,
     profile and tier that were asked for. A report from before the ``build`` record
     gives what it holds. ``force`` is set: a rebuild of a converted book never turns
     it back into a kept PDF (a tier 3 book converted with --force)."""
@@ -637,50 +632,15 @@ def rebuild_options(book_dir: Path) -> dict:
         name = (qa.get("profile") or {}).get("name")
         profile = name if name in style_profile.BUILTIN else None
     tiers_file = build.get("tiers_file")
-    return {"pages": qa["pages"], "writer": qa.get("writer", "direct"), "tables": (qa.get("tables_hybrid") or {}).get("mode") or "native",
+    return {"pages": qa["pages"], "tables": (qa.get("tables_hybrid") or {}).get("mode") or "native",
             "title": build.get("title"), "authors": build.get("authors"), "profile": profile,
             "tier": build["tier"] if "tier" in build else tier.get("applied"),
             "tiers_file": Path(tiers_file) if tiers_file and Path(tiers_file).is_file() else None, "force": True,
             "ocr": build.get("ocr")}
 
 
-def restyle(book_dir: Path, pdf: Path, profile: str | Path | None = None, epubcheck: bool = True, pandoc: Path = DEFAULT_PANDOC,
-            title: str | None = None, authors: list[str] | None = None, golden_dirs: list[Path] | None = None) -> int:
-    """Build a converted book's EPUB again from its stored IR with another style profile
-    (FR-022): no extraction, Docling, cleanup or overrides run, and content.json is kept.
-    EPUBCheck and the round trip run as in a conversion; the source PDF must be the book's."""
-    book_dir, pdf = Path(book_dir), Path(pdf)
-    prof = style_profile.load(profile)
-    try:
-        stored = json.loads((book_dir / "content.json").read_text(encoding="utf-8"))
-        prev = json.loads((book_dir / "qa-report.json").read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise RestyleError(f"{book_dir} is not a converted book: {exc.filename} is missing") from exc
-    ir, issues = stored["ir"], stored["issues"]
-    sha = sha256_file(pdf)
-    if sha != ir["document"]["source_sha256"]:
-        raise RestyleError(f"{pdf.name} is not the source of {book_dir.name} (hash differs)")
-    t0 = time.monotonic()
-    pre = inspect_pdf(pdf)
-    side = sidecar_metadata(pdf)
-    built = dict(prev.get("build") or {})  # the title and authors asked for at conversion stay unless new ones are given
-    built.update(title=title or built.get("title"), authors=authors or built.get("authors"), profile=_profile_spec(profile))
-    title, authors = book_metadata(pdf, pre["document"]["metadata"], built["title"] or side.get("title"), built["authors"] or side.get("authors"))
-    qa_base = {k: prev[k] for k in ("coverage", "front_matter", "cleanup", "tables_hybrid", "overrides_applied")}
-    qa_base["build"] = built
-    qa_base["overrides_held"] = prev.get("overrides_held")
-    qa_base["tier"] = prev.get("tier")
-    qa_base["preservation"] = prev.get("preservation")
-    qa_base["restyled"] = {"from_config_hash": prev["config_hash"]}
-    qa_base["ocr"] = prev.get("ocr")
-    qa_base["conventions"] = prev.get("conventions")
-    return _emit(ir, issues, pdf, book_dir, sha, prev["pages"], prev["writer"], title, authors, book_language(pre, ir),
-                 prev["front_matter"].get("cover_page"), prof, epubcheck, pandoc, golden_dirs, qa_base,
-                 {"restyled_from": prev["config_hash"]}, profile is not None, {}, t0, None)
-
-
-def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: str = "direct", overrides: Path | None = None,
-            title: str | None = None, epubcheck: bool = True, pandoc: Path = DEFAULT_PANDOC, cache_dir: Path | None = None,
+def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, overrides: Path | None = None,
+            title: str | None = None, epubcheck: bool = True, cache_dir: Path | None = None,
             tables: str = "hybrid", golden_dirs: list[Path] | None = None, authors: list[str] | None = None,
             stop_after_ir: bool = False, profile: str | Path | None = None, tier: int | None = None, force: bool = False,
             tiers_file: Path | None = None, ocr: str | None = None) -> int:
@@ -743,7 +703,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
             issues.append({"severity": "major", "rule": "table.hybrid_unavailable", "message": "Docling is not installed; native tables only", "block_id": None, "page_index": None, "bbox": None})
             hybrid_stats["available"] = False
         else:
-            cand = hybrid.candidates(pdf, ir, frontmatter.toc_pages(ir, pdf, pre["document"]["outline"]["items"]))
+            cand = hybrid.candidates(pdf, ir, frontmatter.toc_pages(ir, pdf, pre["document"]["outline"]["items"], None if ocr_missing else ocr))
             hybrid_stats["candidate_pages"] = cand
             if cand:
                 progress.report("tables", None, len(cand))
@@ -773,6 +733,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     t = time.monotonic()
     diagrams = figures.assemble(ir, pdf)  # scattered diagrams become one figure (ADR-030)
     diagrams += figures.under_captions(ir, pdf)  # the drawing under a caption set over it (ADR-123)
+    diagrams += figures.boxed_over_captions(ir, pdf)  # boxes of words over their caption (ADR-129)
     timings["figures"] = round(time.monotonic() - t, 2)
     cleanup_stats = cleanup.merge_figures(ir)
     cleanup_stats["diagrams_assembled"] = diagrams
@@ -785,6 +746,7 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     cover_pi = frontmatter.cover_page(ir, outline_items, pdf)
     cleanup_stats["joined_across_pages"] = cleanup.join_across_pages(ir)
     cleanup_stats["code_joined_across_pages"] = cleanup.join_code_across_pages(ir)
+    cleanup_stats["tables_joined_across_pages"] = cleanup.join_tables_across_pages(ir)
     # how the book is set is counted before the rules that depend on it run (ADR-113)
     book_conventions = conventions.measure(ir, given_conventions)
     cleanup_stats["listing_badges_lifted"] = cleanup.lift_listing_badges(ir, conventions.badge_words(book_conventions))
@@ -793,9 +755,10 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     cleanup_stats["footnotes_joined_across_pages"] = cleanup.join_footnotes_across_pages(ir)
     cleanup_stats.update(cleanup.resolve_break_hyphens(ir))
     cleanup_stats["captions_across_pages"] = cleanup.captions_across_pages(ir)
+    cleanup_stats["caption_tags"] = cleanup.caption_tags(ir)
     cleanup_stats["icon_marks"] = cleanup.icon_marks(ir)
     cleanup_stats.update(cleanup.garbled_text(ir))
-    toc_stats = frontmatter.printed_toc(ir, pdf, outline_items)
+    toc_stats = frontmatter.printed_toc(ir, pdf, outline_items, None if ocr_missing else ocr)
     front = {"cover_page": cover_pi, "toc_pages": toc_stats["pages"], "toc_entries": toc_stats["entries"], "toc_entries_linked": toc_stats["linked"]}
     if not any(it.get("page_index") is not None and (it.get("title") or "").strip() for it in outline_items):
         # no bookmarks: chapters and the navigation come from the printed TOC
@@ -833,18 +796,18 @@ def convert(pdf: Path, out_dir: Path, pages: list[int] | None = None, writer: st
     progress.report("preserve")
     qa_base["preservation"] = preservation.check(ir, pdf)  # review hints: what the PDF shows and the book does not (ADR-029)
     timings["preserve"] = round(time.monotonic() - t, 2)
-    cfg = dict(pages=pages, writer=writer, tables=tables, overrides=str(overrides) if overrides else None, golden=[str(g) for g in golden_dirs or []],
+    cfg = dict(pages=pages, writer="direct", tables=tables, overrides=str(overrides) if overrides else None, golden=[str(g) for g in golden_dirs or []],
                **({"ocr": ocr} if ocr else {}),  # in the hash only when asked for, so --resume keeps earlier books
                **({"conventions": given_conventions} if given_conventions else {}))
-    return _emit(ir, issues, pdf, out_dir, sha_before, pages, writer, title, authors, lang, cover_pi, prof, epubcheck, pandoc,
+    return _emit(ir, issues, pdf, out_dir, sha_before, pages, title, authors, lang, cover_pi, prof, epubcheck,
                  golden_dirs, qa_base, cfg, profile is not None, timings, t0, cache)
 
 
-def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: str, pages: list[int], writer: str, title: str,
-          authors: list[str], lang: str, cover_pi: int | None, prof: "style_profile.Profile", epubcheck: bool, pandoc: Path,
+def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: str, pages: list[int], title: str,
+          authors: list[str], lang: str, cover_pi: int | None, prof: "style_profile.Profile", epubcheck: bool,
           golden_dirs: list[Path] | None, qa_base: dict, cfg: dict, profile_given: bool, timings: dict, t0: float, cache) -> int:
-    """Render the IR to the EPUB, check it, and write every output of a book (shared by
-    convert and restyle). ``qa_base`` holds the QA fields of the stages before rendering."""
+    """Render the IR to the EPUB, check it, and write every output of a book.
+    ``qa_base`` holds the QA fields of the stages before rendering."""
     staging = Path(tempfile.mkdtemp(prefix=".techbook-", dir=out_dir.parent if out_dir.parent.exists() else None))
     try:
         t = time.monotonic()
@@ -876,14 +839,9 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         t = time.monotonic()
         progress.report("write")
         epub = staging / epub_name(pdf)
-        if writer == "pandoc":
-            res = write_pandoc(epub, docs, title, lang, pandoc, css=style_profile.css(prof))
-            if res["returncode"] != 0 or not epub.exists():
-                issues.append({"severity": "critical", "rule": "publish.pandoc_failed", "message": res["stderr"][-300:] or "pandoc failed", "block_id": None, "page_index": None, "bbox": None})
-        else:
-            write_direct(epub, docs, _toc(ir, docs_of_block), title, lang, identifier(sha_before, pages),
-                         creators=authors, cover=_cover(pdf, cover_pi if cover_pi is not None else pages[0], prof.jpeg_quality) if pages else None,
-                         css=style_profile.css(prof))
+        write_direct(epub, docs, _toc(ir, docs_of_block), title, lang, identifier(sha_before, pages),
+                     creators=authors, cover=_cover(pdf, cover_pi if cover_pi is not None else pages[0], prof.jpeg_quality) if pages else None,
+                     css=style_profile.css(prof))
         timings["write"] = round(time.monotonic() - t, 2)
 
         execution = "COMPLETE" if epub.exists() else "FAILED"
@@ -946,7 +904,7 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
         qa = {
             "schema": "techbook.qa-report", "schema_version": "0.2",
             "input": {"file_name": pdf.name, "sha256": sha_before, "unchanged": sha256_file(pdf) == sha_before},
-            "writer": writer, "pages": pages, "counts": counts,
+            "writer": "direct", "pages": pages, "counts": counts,
             "epubcheck": ec, "roundtrip": {k: v for k, v in rt.items() if k != "issues"},
             "review_required": review_ids, "overrides_applied": qa_base["overrides_applied"], "issues": issues,
             "coverage": qa_base["coverage"], "sections": len(ir["sections"]), "spine_documents": len(docs),
@@ -959,8 +917,6 @@ def _emit(ir: dict, issues: list[dict], pdf: Path, out_dir: Path, sha_before: st
             qa["profile"] = prof.record()
         if qa_base.get("ocr"):
             qa["ocr"] = qa_base["ocr"]
-        if qa_base.get("restyled"):
-            qa["restyled"] = qa_base["restyled"]
         if qa_base.get("preservation"):
             qa["preservation"] = qa_base["preservation"]
         if qa_base.get("tier"):
@@ -1267,7 +1223,7 @@ def _batch_book(pdf: Path, out_root: Path, resume: bool, opts: dict) -> dict:
     try:
         out = _book_dir(out_root, pdf)
         entry["output"] = out.name
-        want = config_hash(pages=opts.get("pages") or list(range(_page_count(pdf))), writer=opts.get("writer", "direct"), tables=opts.get("tables", "hybrid"),
+        want = config_hash(pages=opts.get("pages") or list(range(_page_count(pdf))), writer="direct", tables=opts.get("tables", "hybrid"),
                            overrides=str(opts["overrides"]) if opts.get("overrides") else None, golden=[str(g) for g in opts.get("golden_dirs") or []],
                            **({"ocr": opts["ocr"]} if opts.get("ocr") else {}),  # as convert() hashes it
                            **({"profile": style_profile.load(opts["profile"]).sha256} if opts.get("profile") is not None else {}))

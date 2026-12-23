@@ -96,7 +96,8 @@ const $ = id => document.getElementById(id);
 const view = $("view");
 const S = Object.assign({device: "390x844", font: 100, theme: "light", mode: "page", doc: 0, frac: 0, source: true}, JSON.parse(localStorage.getItem(KEY) || "{}"));
 let M = null, cur = 0, page = 0, pages = 1, pending = null, lastWheel = 0;
-let src = {first: null, last: null, at: null};  // the source pages on the screen, and the one shown beside it
+// the source pages on the screen, the one shown beside it (the user may step from it), and the one that takes most of the screen
+let src = {first: null, last: null, at: null, most: null};
 
 const size = () => { const [w, h] = S.device.split("x").map(Number); return {w, h: h - BARS}; };
 const doc = () => view.contentDocument;
@@ -135,8 +136,7 @@ body { margin: 0 !important; padding: ${PAD_Y}px ${PAD_X}px !important; box-sizi
 img, svg { max-height: ${h - 2 * PAD_Y - 30}px; object-fit: contain; }
 figure.cover { break-after: column !important; }
 div.leaf { break-before: column !important; break-after: column !important; }
-ul.printed-toc { break-before: column !important; }
-ul.printed-toc ~ ul.printed-toc { break-before: auto !important; }\n`;
+div.toc-pages { break-before: column !important; break-after: column !important; }\n`;
   else
     out += `body { margin: 0 !important; padding: ${PAD_Y}px ${PAD_X}px !important; }\n`;
   if (S.theme === "sepia") out += "html { background: #f6efdc !important; }\n";
@@ -190,6 +190,7 @@ function place(where) {
 function sourcePages() {
   const d = doc(), {w, h} = size();
   let first = null, last = null, before = null;
+  const shown = new Map();  // source page -> how much of the screen its blocks take
   for (const e of d.querySelectorAll("[data-source-page]")) {
     const r = e.getBoundingClientRect();
     const n = Number(e.getAttribute("data-source-page"));
@@ -197,10 +198,19 @@ function sourcePages() {
     if (!(S.mode === "page" ? r.right > 0 && r.left < w : r.bottom > 0 && r.top < h)) continue;
     if (first === null) first = n;
     last = n;
+    // a block cut by a page break has a box on each page: only what is on this screen counts
+    let area = 0;
+    for (const c of e.getClientRects())
+      area += Math.max(0, Math.min(c.right, w) - Math.max(c.left, 0)) * Math.max(0, Math.min(c.bottom, h) - Math.max(c.top, 0));
+    shown.set(n, (shown.get(n) || 0) + area);
   }
   // a screen in the middle of one long block names no page: it is still the page before
   if (first === null && before !== null) first = last = before;
-  if (first !== src.first || last !== src.last) { src = {first, last, at: first}; showSource(); }
+  // of the pages on the screen the one that takes most of it is shown, not the first: one
+  // last line of a page over a screenful of the next kept the page before beside it
+  let at = first, most = 0;
+  for (const [n, area] of shown) if (area > most) { at = n; most = area; }
+  if (first !== src.first || last !== src.last || at !== src.most) { src = {first, last, at, most: at}; showSource(); }
   return first === null ? "" : first === last ? ` · 원본 ${first + 1}쪽` : ` · 원본 ${first + 1}–${last + 1}쪽`;
 }
 

@@ -35,9 +35,8 @@ Optional tools, found on the PATH or configured (see below):
 | [EPUBCheck](https://github.com/w3c/epubcheck) (Java) | standard conformance check of the EPUB | the check is reported as NOT_RUN |
 | [Docling](https://github.com/docling-project/docling) | harder tables, on candidate pages only | tables come from the native engine |
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) (`pip install "pubify[ocr]"`) | reading scanned pages with `pubify convert --ocr ko` (or `ja`, `en`; also `convert-batch --ocr` and a choice in `pubify app`) | pages without a text layer stay pictures |
-| [Pandoc](https://pandoc.org/) | the alternative `--writer pandoc` | use the default writer |
 
-Tools are looked for in this order: an environment variable (`TECHBOOK_EPUBCHECK_JAR` or `TECHBOOK_EPUBCHECK`, `TECHBOOK_DOCLING`, `TECHBOOK_PANDOC`, `TECHBOOK_JAVA`), the file `~/.techbook/config.json` (`{"epubcheck_jar": "...", "docling": "...", "engines_dir": "..."}`), then the PATH. Details: [src/pubify/externals.py](src/pubify/externals.py).
+Tools are looked for in this order: an environment variable (`TECHBOOK_EPUBCHECK_JAR` or `TECHBOOK_EPUBCHECK`, `TECHBOOK_DOCLING`, `TECHBOOK_JAVA`), the file `~/.techbook/config.json` (`{"epubcheck_jar": "...", "docling": "...", "engines_dir": "..."}`), then the PATH. Details: [src/pubify/externals.py](src/pubify/externals.py).
 
 ## Use
 
@@ -63,16 +62,11 @@ Pages are counted from 1, as a PDF viewer does: `--pages 1-20,35`. The exit code
 
 ```sh
 pubify convert-batch books/ --out-dir out --resume   # many books; one failure does not stop the rest
-pubify check book.techbook --pdf book.pdf             # the preservation check again
-pubify review book.techbook --pdf book.pdf            # review and correct in the browser (127.0.0.1 only)
-pubify conventions show book.techbook book.pdf        # how the book is set, as the converter counted it
-pubify tier books/                                    # which books suit reflowing at all
-pubify reader-check book.techbook                     # what does not fit a phone screen (needs Playwright, below)
 ```
 
-`pubify reader-check` lays the book out in Chromium at phone widths and text sizes and lists tables and words that reach past the screen, boxes that scroll sideways, and broken images and links. With `--engine webkit` it uses WebKit, the engine family of Apple Books, and writes `reader-check.webkit.json` beside the Chromium report (install the browser once with `python -m playwright install webkit`, using the Python that has Playwright). It is a hint before you read the book on a device, not a replacement for that.
+To look at a converted book page by page beside its PDF and correct it, use `pubify app`: the review page of a book opens from its card.
 
-The habits `pubify conventions show` prints (`listing_rules`, `listing_boxes`, `listing_badges`) are also in `qa-report.json` under `conventions`, each with the counts behind it. To overrule one, write it in `book.techbook.conventions.json` beside the book's folder, for example `{"listing_badges": "none"}`, and convert again. `pubify conventions ask` shows a model pictures of sample pages for the habits counting left open and keeps its answers in the same file (it needs Claude Code, like the model review below).
+The habits of a book the converter counted (`listing_rules`, `listing_boxes`, `listing_badges`) are in `qa-report.json` under `conventions`, each with the counts behind it. To overrule one, write it in `book.techbook.conventions.json` beside the book's folder, for example `{"listing_badges": "none"}`, and convert again.
 
 `pubify app` converts two books at a time (`--jobs N`). Docling runs on the graphics card when its environment has a PyTorch built for it (install that yourself; more than twice as fast on books with many tables), and on the CPU otherwise or when `TECHBOOK_DOCLING_DEVICE=cpu` (or `docling_device` in the config) is set. The pages of a long book are read by several worker processes (`TECHBOOK_PAGE_JOBS` sets how many; 1 reads them in order). While it converts, `pubify convert` prints the stage it is in and the pages done (`--quiet` turns that off, `--log FILE` also writes it to a file); in `pubify app` the card of a book shows the same, and its "로그" link opens the log of the last conversion.
 
@@ -96,7 +90,7 @@ It needs [Claude Code](https://claude.com/claude-code) installed and signed in o
 
 - Scanned PDFs are read only when you ask for it (`--ocr ko`), on your computer; RapidOCR fetches its models the first time. Expect mistakes: about one character in fifty and one space in fifteen on clean pages. A scan has no fonts and no drawn rules, so listings and tables are told by what the page picture shows (the signs of a program, rules and tinted boxes) and less surely than from a text layer: a table without rules, or a listing that is neither boxed nor full of program signs, comes out as paragraphs. Without `--ocr` a scanned page stays a picture. A page whose text layer holds the wrong characters (a broken font map) is treated the same way: a picture, or read with `--ocr`.
 - DRM-protected PDFs.
-- Books whose pages are mostly pictures or free layouts (magazines, picture books, many cookbooks). `pubify tier` suggests keeping those as PDF.
+- Books whose pages are mostly pictures or free layouts (magazines, picture books, many cookbooks). `pubify convert` keeps those as PDF: it writes `kept-pdf.json` with the reason and no EPUB, unless you pass `--force`.
 
 ## Legal
 
@@ -104,7 +98,7 @@ Convert only files you have the right to use. The EPUB is for your own reading; 
 
 ## Reporting problems
 
-Please do not attach a book you do not own the rights to. Describe the page instead: the book's language and kind, the page number, what the PDF shows and what the EPUB shows, and the relevant lines of `qa-report.json` (`pubify check` prints the pages it flags). A screenshot of a few lines is fine where the publisher allows quoting.
+Please do not attach a book you do not own the rights to. Describe the page instead: the book's language and kind, the page number, what the PDF shows and what the EPUB shows, and the relevant lines of `qa-report.json` (the pages the conversion flags are under `preservation`). A screenshot of a few lines is fine where the publisher allows quoting.
 
 ## How it is built
 
@@ -113,7 +107,7 @@ Please do not attach a book you do not own the rights to. Describe the page inst
 - [docs/RULES_AND_REVIEW.md](docs/RULES_AND_REVIEW.md): which defects the converter's rules fix and which are left to the model review, the habits of a book that are counted, and where each kind of change is recorded (in Korean).
 - `schemas/`: the JSON Schemas of every file the tool reads or writes.
 
-Development: `uv sync` then `uv run pytest -q`. Tests use only synthetic PDFs made by the test suite itself.
+Development: `uv sync` then `uv run pytest -q -n 6` (six processes at once; without `-n` the tests run one after another). Add `-m "not slow"` to leave out the few tests that start Docling, a wheel install or a browser; run them all before a commit. Tests use only synthetic PDFs made by the test suite itself.
 
 After changing a rule, compare your own books before and after: `uv run python -m pubify.tools.quickcheck snap before.json *.pdf`, change the code, `snap after.json`, then `diff before.json after.json`. It lists the pages whose blocks changed and counts what the rules did to the code (listings joined, left in doubt, badges lifted); it fails when more characters of code are read and not shown. Snapshots hold book text: keep them out of git.
 
@@ -121,4 +115,4 @@ After changing a rule, compare your own books before and after: `uv run python -
 
 [Apache License 2.0](LICENSE). Copyright 2026 The Pubify authors.
 
-Pubify calls Docling (MIT), EPUBCheck (BSD-3-Clause) and Pandoc (GPL) as separate programs when they are installed; it does not include them.
+Pubify calls Docling (MIT) and EPUBCheck (BSD-3-Clause) as separate programs when they are installed; it does not include them.

@@ -92,74 +92,16 @@ def test_the_conversion_records_the_conventions_it_used(synthetic_dir, tmp_path)
     assert qa["config_hash"] != first  # a book built under other conventions is another build
 
 
-# ------------------------------------------------------------------ asking a model (ADR-114)
-
-
-def test_only_what_counting_left_open_is_asked():
-    records = {"listing_rules": {"value": "mixed", "source": "measured", "counts": {"listings": 40}}}
-    assert conventions.undecided(records) == ["listing_rules"]
-    for value, source, listings, asked in (("framed", "measured", 40, False), ("open", "measured", 40, False), ("unknown", "measured", 4, True),
-                                           ("unknown", "measured", 0, False), ("mixed", "given", 40, False)):
-        rec = {"listing_rules": {"value": value, "source": source, "counts": {"listings": listings}}}
-        assert (conventions.undecided(rec) == ["listing_rules"]) is asked
-
-
-def test_a_model_answers_with_a_declared_value_seen_on_the_shown_pages():
-    shown = [3, 9, 20]
-    ok, refused = conventions.accept([
-        {"name": "listing_rules", "value": "framed", "pages": [3, 9], "evidence": "rules over and under"},
-        {"name": "listing_rules", "value": "open", "pages": [3]},           # twice
-        {"name": "margins", "value": "wide", "pages": [3]},                  # not asked
-    ], ["listing_rules"], shown)
-    assert ok == {"listing_rules": {"value": "framed", "evidence": "rules over and under", "pages": [3, 9]}} and len(refused) == 2
-    for bad in ({"name": "listing_rules", "value": "unknown", "pages": [3]},   # not an answer
-                {"name": "listing_rules", "value": "boxed", "pages": [3]},     # not declared
-                {"name": "listing_rules", "value": "framed", "pages": []},     # seen nowhere
-                {"name": "listing_rules", "value": "framed", "pages": [4]},    # a page that was not shown
-                "framed"):
-        assert conventions.accept([bad], ["listing_rules"], shown) == ({}, [{"answer": bad, "reason": conventions.accept([bad], ["listing_rules"], shown)[1][0]["reason"]}])
-
-
-def test_the_answers_are_kept_beside_the_book_and_a_persons_value_stays(tmp_path):
+def test_a_file_with_a_models_answers_gives_the_values_alone(tmp_path):
+    """A conventions file written when a model was asked (ADR-114) still reads: who
+    decided is not part of the build."""
     out = tmp_path / "book"
-    decided = {"listing_rules": {"value": "framed", "evidence": "seen", "pages": [3]}}
-    assert conventions.save_decisions(out, decided, "sonnet") == {"listing_rules": "framed"}
-    doc = json.loads(conventions.given_path(out).read_text(encoding="utf-8"))
-    assert doc == {"listing_rules": "framed", "decided_by": {"listing_rules": {"by": "model", "model": "sonnet", "evidence": "seen", "pages": [3]}}}
-    assert conventions.load_given(out) == {"listing_rules": "framed"}  # the values alone: who decided is not part of the build
-    # a model may change its own answer, never a person's
-    assert conventions.save_decisions(out, {"listing_rules": {"value": "open", "evidence": "", "pages": [3]}}, "sonnet") == {"listing_rules": "open"}
-    conventions.given_path(out).write_text('{"listing_rules": "mixed"}', encoding="utf-8")
-    assert conventions.save_decisions(out, decided, "sonnet") == {}
-    assert json.loads(conventions.given_path(out).read_text(encoding="utf-8")) == {"listing_rules": "mixed"}
-
-
-def test_probe_shows_sample_pages_and_keeps_the_usable_answer(synthetic_dir, tmp_path):
-    from pubify.convert import convert
-
-    pdf, out = synthetic_dir.parent / "synthetic_m0b" / "code_layouts.pdf", tmp_path / "book"
-    convert(pdf, out, epubcheck=False, tables="native")
-    qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
-    assert qa["conventions"]["listing_rules"]["counts"]["listings"] > 0
-    seen = {}
-
-    def model(work, bundle_dir, answers, model, prompt, key):
-        q = json.loads((bundle_dir / "questions.json").read_text(encoding="utf-8"))
-        seen.update(q=q, images=sorted(p.name for p in bundle_dir.glob("page_*.png")), prompt=prompt, key=key)
-        doc = {"answers": [{"name": "listing_rules", "value": "framed", "pages": [q["pages"][0]["page"]], "evidence": "rules"}]}
-        answers.write_text(json.dumps(doc), encoding="utf-8")
-        return doc
-
-    r = conventions.probe(out, pdf, tmp_path / "work", ask_all=True, run=model)
-    assert r["asked"] == ["listing_rules"] and r["decided"] == {"listing_rules": "framed"} and r["refused"] == []
-    assert seen["images"] == [p["image"] for p in seen["q"]["pages"]] and seen["images"] and seen["key"] == "answers"
-    assert set(seen["q"]["conventions"][0]["options"]) == {"framed", "open", "mixed"} and "questions.json" in seen["prompt"]
+    doc = {"listing_rules": "framed", "decided_by": {"listing_rules": {"by": "model", "model": "sonnet", "evidence": "seen", "pages": [3]}}}
+    conventions.given_path(out).write_text(json.dumps(doc), encoding="utf-8")
     assert conventions.load_given(out) == {"listing_rules": "framed"}
-    assert r["changed"] == (["listing_rules"] if qa["conventions"]["listing_rules"]["value"] != "framed" else [])
-    # nothing left open: no model is run
-    done = {"n": 0}
-    convert(pdf, out, epubcheck=False, tables="native")
-    assert conventions.probe(out, pdf, tmp_path / "work2", run=lambda *a, **k: done.update(n=1))["asked"] == [] and done["n"] == 0
+    conventions.given_path(out).write_text('{"decided_by": {"listing_rules": {"by": "model"}}}', encoding="utf-8")
+    with pytest.raises(conventions.ConventionsError):  # names a convention the file does not set
+        conventions.load_given(out)
 
 
 # ------------------------------------------------------------- what holds a listing (ADR-115)
@@ -200,7 +142,6 @@ def test_the_habit_of_rules_is_counted_on_the_listings_outside_boxes():
     # too few boxes to know their room: the rule that reads it does not run
     few = conventions.measure({"blocks": _box_book()["blocks"][:9]})
     assert few["listing_boxes"]["value"] == "unknown" and conventions.far_room(few) is None
-    assert conventions.undecided(few) == []  # nothing a model is asked about boxes
 
 
 def test_two_boxes_that_run_on_past_their_text_are_one_listing():

@@ -144,8 +144,8 @@ def roundtrip(ir: dict, epub: Path) -> dict:
         issues.append({"severity": "critical", "rule": "roundtrip.table_missing", "message": f"{len(tables) - seen['tables']} table(s) missing", "block_id": None, "page_index": None, "bbox": None})
     for src in seen["img_missing"]:
         issues.append({"severity": "critical", "rule": "roundtrip.broken_image_ref", "message": f"image reference does not resolve: {src}", "block_id": None, "page_index": None, "bbox": None})
-    # Text blocks whose element is not in the EPUB must at least have their text there
-    # (Pandoc rewrites ids); otherwise text was lost between IR and EPUB.
+    # Text blocks whose element is not in the EPUB must at least have their text there;
+    # otherwise text was lost between IR and EPUB.
     flat = "".join("".join(seen["text"]).split())
     for b in ir["blocks"]:
         if b["kind"] in ("heading", "paragraph", "list", "caption", "footnote", "reference", "callout") and b["id"] not in seen["ids"]:
@@ -161,11 +161,7 @@ def roundtrip(ir: dict, epub: Path) -> dict:
             continue
         kind, c, why = b["kind"], b["content"], None
         want = "".join(str(c.get("text") or "").split())
-        if seen["ids"].get(b["id"]) == "section":
-            # Pandoc puts a heading's id on the section it opens: the heading is in it
-            if want not in el["text"]:
-                why = ("roundtrip.text_changed", "the text of the block is not in its section of the EPUB")
-        elif kind in SAME_TEXT:
+        if kind in SAME_TEXT:
             if want != el["text"]:
                 why = ("roundtrip.text_changed", "the text of the block in the EPUB differs from the IR")
         elif kind in HELD_TEXT:

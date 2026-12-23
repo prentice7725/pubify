@@ -69,3 +69,14 @@ def test_rules_broken_at_merged_cells_still_mark_a_table_page():
          _h(484.35, 152.1, 220.2), _h(484.35, 418.1, 525.3), _h(504.7, 98.9, 298.3), _h(504.7, 418.1, 525.3)]
     assert hybrid._ruled_rows(h, 624.0) == 3
     assert sum(1 for ln in h if ln[2] - ln[0] >= 0.4 * 624.0) == 2  # the old count, by single segments
+
+
+def test_one_ruled_row_is_a_tail_only_when_asked():
+    """The last row of a table that began on the page before: verticals with a rule under
+    them and none over (the page break cut it). Only ``one_row`` gives it, marked tail (ADR-144)."""
+    h = [(77, 707, 535, 708)]
+    v = [(x, 707, x + 1, 727) for x in (77, 231, 278, 409, 534)]
+    assert native._tables(h, v) == []
+    (tb,) = native._tables(h, v, one_row=True)
+    assert tb["tail"] and len(tb["rows"]) == 2 and len(tb["cols"]) == 5
+    assert native._tables(h, v[:3], one_row=True) == []  # two columns: a box, not a row of a table

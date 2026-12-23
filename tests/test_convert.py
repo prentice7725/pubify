@@ -1,4 +1,4 @@
-"""`pubify convert`: writers, EPUBCheck, round trip, overrides, status axes (M0c)."""
+"""`pubify convert`: the EPUB writer, EPUBCheck, round trip, overrides, status axes (M0c)."""
 from __future__ import annotations
 
 import hashlib
@@ -9,14 +9,13 @@ import zipfile
 import pytest
 
 from pubify import exitcodes, schemas
-from pubify.convert import DEFAULT_PANDOC, OverrideError, apply_overrides, convert
+from pubify.convert import OverrideError, apply_overrides, convert
 from pubify.engines.native import extract
 from pubify.qa.checks import epubcheck_available
 from pubify.convert import epub_path
 from tests.fixtures.synthetic.make_fixtures import YAML_LINES
 
 needs_epubcheck = pytest.mark.skipif(not epubcheck_available(), reason="EPUBCheck not installed")
-needs_pandoc = pytest.mark.skipif(DEFAULT_PANDOC is None or not DEFAULT_PANDOC.is_file(), reason="pandoc not installed")
 
 
 def _load(d, name):
@@ -29,9 +28,8 @@ def _xhtml(epub) -> str:
 
 
 @needs_epubcheck
-def test_direct_conversion_outputs_and_axes(synthetic_dir, tmp_path):
-    out = tmp_path / "out"
-    code = convert(synthetic_dir / "text_mixed.pdf", out, tables="native")
+def test_direct_conversion_outputs_and_axes(mixed_book):
+    out, code = mixed_book
     assert code == exitcodes.REVIEW
     status, qa = _load(out, "run-status.json"), _load(out, "qa-report.json")
     assert schemas.errors("run-status", status) == [] and schemas.errors("qa-report", qa) == []
@@ -57,17 +55,6 @@ def test_direct_writer_is_deterministic(synthetic_dir, tmp_path):
         convert(synthetic_dir / "text_mixed.pdf", out, epubcheck=False, tables="native")
         digests.append(hashlib.sha256((epub_path(out)).read_bytes()).hexdigest())
     assert digests[0] == digests[1]
-
-
-@needs_epubcheck
-@needs_pandoc
-def test_pandoc_writer_keeps_code_text(synthetic_dir, tmp_path):
-    out = tmp_path / "p"
-    assert convert(synthetic_dir / "text_mixed.pdf", out, writer="pandoc", tables="native") == exitcodes.REVIEW
-    qa = _load(out, "qa-report.json")
-    assert qa["epubcheck"]["status"] == "PASS" and qa["roundtrip"]["status"] == "PASS"
-    rt = qa["roundtrip"]
-    assert rt["code_exact_by_id"] + rt["code_exact_by_content"] == rt["code_blocks"]
 
 
 def test_input_failure_exit_3(synthetic_dir, tmp_path):
@@ -102,7 +89,6 @@ def test_overrides_for_another_pdf_are_rejected(synthetic_dir):
         apply_overrides(ir, ov)
 
 
-@needs_epubcheck
 def test_convert_with_overrides_file(synthetic_dir, tmp_path):
     ir = extract(synthetic_dir / "text_mixed.pdf")["ir"]
     para = next(b for b in ir["blocks"] if b["kind"] == "paragraph")
@@ -111,7 +97,7 @@ def test_convert_with_overrides_file(synthetic_dir, tmp_path):
                                    "overrides": [{"id": "ov-p", "block_id": para["id"], "action": "replace_text", "text": "Corrected paragraph.", "reason": "typo", "author": "tester"}]}),
                        encoding="utf-8")
     out = tmp_path / "ov"
-    assert convert(synthetic_dir / "text_mixed.pdf", out, overrides=ov_path, tables="native") == exitcodes.REVIEW
+    assert convert(synthetic_dir / "text_mixed.pdf", out, overrides=ov_path, tables="native", epubcheck=False) == exitcodes.REVIEW
     qa = _load(out, "qa-report.json")
     assert qa["overrides_applied"][0]["override_id"] == "ov-p"
     assert "Corrected paragraph." in _xhtml(epub_path(out))

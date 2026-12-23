@@ -19,6 +19,7 @@ number or a link; following pages continue the TOC while the same holds.
 from __future__ import annotations
 
 import ctypes
+import functools
 import re
 import statistics
 from collections import Counter
@@ -29,7 +30,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
 from pubify.engines.native import _page_lines
-from pubify.geometry import apply
+from pubify.geometry import apply, crop_box
 
 TOC_TITLE = re.compile(r"^\s*(목\s*차|차\s*례|contents|table\s+of\s+contents|目\s*次|もくじ)\s*$", re.I)
 COVER_TITLE = re.compile(r"^\s*(cover|표지|表紙|カバー)\s*$", re.I)
@@ -58,6 +59,11 @@ class Row:
     label: str | None = None
     text: str = ""
     boxes: list = field(default_factory=list)
+    indent: float | None = None  # where the entry starts when its box does not say (a centred entry)
+
+    @property
+    def left(self) -> float:
+        return self.box[0] if self.indent is None else self.indent
 
     def add(self, x0: float, text: str, box) -> None:
         self.parts.append((x0, text))
@@ -247,8 +253,28 @@ def _links(doc, page, m) -> list[tuple[list[float], int]]:
     return out
 
 
-def _rows(doc, pi: int, geo: dict, blocks: list[dict]) -> list[Row]:
-    """Text rows (lines sharing a baseline) inside the page's text blocks."""
+@functools.lru_cache(maxsize=64)
+def _read_again(pdf: str, stamp: tuple, pi: int, lang: str) -> list:
+    """The lines of a page that was read off its picture, read once more: the IR keeps the
+    text of its blocks, not the lines they were made of (ADR-128). ``stamp`` is the
+    file's size and time, so another file at the same place is read anew."""
+    from pubify.engines import ocr
+
+    doc = pdfium.PdfDocument(pdf)
+    try:
+        page = doc[pi]
+        try:
+            return ocr.page_lines(page, crop_box(page), lang)[0]
+        finally:
+            page.close()
+    finally:
+        doc.close()
+
+
+def _rows(doc, pi: int, geo: dict, blocks: list[dict], read: tuple | None = None) -> list[Row]:
+    """Text rows (lines sharing a baseline) inside the page's text blocks. ``read`` is
+    (the PDF's path, its stamp, the language) when pages were read by OCR: such a page
+    has no text layer, and its rows are the lines the reader finds on it."""
     m = geo["user_to_canonical"]
     areas = [b["source_spans"][0]["bbox"] for b in blocks if b["kind"] in _CONTENT]
     # an entry at the top of a page can pass for a running head ("듀라한 … 036", KO-SCP
@@ -258,7 +284,10 @@ def _rows(doc, pi: int, geo: dict, blocks: list[dict]) -> list[Row]:
     tp = page.get_textpage()
     try:
         lines, aside = [], []
-        for ln in _page_lines(tp):
+        layer = _page_lines(tp)
+        if read is not None and any("ocr" in b["provenance"]["transforms"] for b in blocks):
+            layer = _read_again(read[0], read[1], pi, read[2])
+        for ln in layer:
             if not ln.text:
                 continue
             l, b, r, t = ln.box
@@ -324,7 +353,52 @@ def _rows(doc, pi: int, geo: dict, blocks: list[dict]) -> list[Row]:
     # a row that is only a number is the page's own folio ("xix"), not an entry
     rows = [r for r in rows if not all(any(bx is a for a in aside) for bx in r.boxes)
             or ((r.label or r.target is not None) and not TOC_TITLE.match(r.text))]  # not a running "CONTENTS 5"
+    rows = _stacked(rows)
     return [r for r in rows if r.target is not None or not _FOLIO.match(r.text)]
+
+
+STACK_MIN = 3  # page numbers set under their titles: fewer are a folio or a number in the text
+
+
+def _stacked(rows: list[Row]) -> list[Row]:
+    """Entries set as a stack, the page number on a line of its own under the title.
+
+    "1장" / "숲의 나라" / "007", each line centred (ADR-128): the number is the
+    entry's page, and the lines over it, up to the entry before, are its title. Such
+    entries start where their lines happen to, so they are all of one depth."""
+    def plain(r: Row) -> bool:
+        return r.label is None and r.target is None and not TOC_TITLE.match(r.text)
+
+    def number(r: Row) -> bool:
+        return plain(r) and r.text.strip().isdigit() and len(r.text.strip()) <= 4
+
+    def under(r: Row, above: Row) -> bool:  # the next line of the same stack
+        size = max(r.size, above.size)
+        return (0 < r.base - above.base <= 2.5 * size
+                and abs((r.box[0] + r.box[2]) - (above.box[0] + above.box[2])) / 2 <= 1.5 * size)
+
+    # a contents page is set one way: where entries carry their page beside them, a number
+    # under a line is something else, and under "CHAPTER" it is the chapter's own ("03")
+    if any((r.label or r.target is not None) and not TOC_TITLE.match(r.text) for r in rows):
+        return rows
+    numbers = [i for i in range(1, len(rows)) if number(rows[i]) and plain(rows[i - 1]) and not number(rows[i - 1])
+               and not _NUMBERED_TITLE.match(rows[i - 1].text.strip()) and under(rows[i], rows[i - 1])]
+    if len(numbers) < STACK_MIN:
+        return rows
+    gone: set[int] = set()
+    for i in numbers:
+        k = i - 1
+        while k > 0 and plain(rows[k - 1]) and not number(rows[k - 1]) and under(rows[k], rows[k - 1]):
+            k -= 1
+        entry = rows[k]
+        for r in rows[k + 1:i + 1]:
+            entry.box = [min(entry.box[0], r.box[0]), min(entry.box[1], r.box[1]), max(entry.box[2], r.box[2]), max(entry.box[3], r.box[3])]
+            entry.parts += r.parts
+            entry.boxes += r.boxes
+        entry.text = " ".join(r.text for r in rows[k:i])
+        entry.label, entry.indent = rows[i].text.strip(), 0.0
+        gone.update(range(k + 1, i + 1))
+    return [r for n, r in enumerate(rows) if n not in gone]
 
 
 def _run_in_pieces(ln) -> list[tuple[str, tuple[float, float]]]:
@@ -455,8 +529,8 @@ def _levels(rows: list[Row], state: dict | None = None) -> list[int]:
             lv = None
         out.append(lv)
         if lv is not None:
-            known.append((r.box[0], lv))
-    left = min((r.box[0] for r in rows), default=0)
+            known.append((r.left, lv))
+    left = min((r.left for r in rows), default=0)
     tol = 0.8 * (statistics.median(r.size for r in rows) if rows else 10)
     res = []
     state = {} if state is None else state
@@ -466,21 +540,21 @@ def _levels(rows: list[Row], state: dict | None = None) -> list[int]:
             # no numbering anywhere: a title without a page number heads the entries
             # after it at the same indent ("10분 간단 요리" / "북어 고추장구이 ∙ 012")
             if r.label is None and r.target is None:
-                part_x, lv = r.box[0], 0
+                part_x, lv = r.left, 0
                 state["part"] = True  # carries over to the next TOC page
-            elif part_x is not None and abs(r.box[0] - part_x) <= tol:
+            elif part_x is not None and abs(r.left - part_x) <= tol:
                 lv = 1
-            elif part_x is not None and r.box[0] > part_x + tol:
+            elif part_x is not None and r.left > part_x + tol:
                 lv = 2
             elif state.get("part"):
                 lv = 1  # the part title was on an earlier TOC page
         if lv is None:
-            near = [k for k in known if abs(k[0] - r.box[0]) <= tol]
+            near = [k for k in known if abs(k[0] - r.left) <= tol]
             if near:
                 lv = Counter(k[1] for k in near).most_common(1)[0][0]
             else:
-                deeper = [k for k in known if k[0] < r.box[0] - tol]
-                lv = (max(k[1] for k in deeper) + 1) if deeper else (0 if r.box[0] <= left + tol else 1)
+                deeper = [k for k in known if k[0] < r.left - tol]
+                lv = (max(k[1] for k in deeper) + 1) if deeper else (0 if r.left <= left + tol else 1)
         res.append(min(3, lv))
     return res
 
@@ -588,7 +662,7 @@ def outline_from_openers(ir: dict) -> list[dict]:
             for b in sorted(best, key=lambda b: b["source_spans"][0]["page_index"])]
 
 
-def _toc_rows(ir: dict, pdf_path: Path, outline_items: list[dict]) -> dict[int, list[Row]]:
+def _toc_rows(ir: dict, pdf_path: Path, outline_items: list[dict], ocr_lang: str | None = None) -> dict[int, list[Row]]:
     """The printed TOC pages and their rows: from a page titled "Contents" (or one the
     outline names so), the pages that read as TOC rows."""
     geo = {p["page_index"]: p for p in ir["pages"]}
@@ -600,18 +674,22 @@ def _toc_rows(ir: dict, pdf_path: Path, outline_items: list[dict]) -> dict[int, 
     toc_rows: dict[int, list[Row]] = {}
     if not seeds:
         return toc_rows
+    read = None
+    if ocr_lang:
+        st = Path(pdf_path).stat()
+        read = (str(pdf_path), (st.st_size, st.st_mtime_ns), ocr_lang)
     doc = pdfium.PdfDocument(str(pdf_path))
     try:
         for seed in sorted(seeds):
             pi = seed
             while pi in geo and pi not in toc_rows and len(toc_rows) < MAX_TOC_PAGES:
-                rows = _merge_wrapped(_rows(doc, pi, geo[pi], by_page.get(pi, [])))
+                rows = _merge_wrapped(_rows(doc, pi, geo[pi], by_page.get(pi, []), read))
                 if not _is_toc(rows):
                     # a page of the TOC the engine took for a picture (KO-SCP 13쪽, text on
                     # parchment) stays a picture; the TOC goes on after it
                     nxt = pi + 1
                     if (pi != seed and not rows and nxt in geo and nxt in by_page
-                            and _is_toc(_merge_wrapped(_rows(doc, nxt, geo[nxt], by_page[nxt])))):
+                            and _is_toc(_merge_wrapped(_rows(doc, nxt, geo[nxt], by_page[nxt], read)))):
                         pi = nxt
                         continue
                     break
@@ -622,15 +700,16 @@ def _toc_rows(ir: dict, pdf_path: Path, outline_items: list[dict]) -> dict[int, 
     return toc_rows
 
 
-def toc_pages(ir: dict, pdf_path: Path, outline_items: list[dict]) -> set[int]:
-    return set(_toc_rows(ir, pdf_path, outline_items))
+def toc_pages(ir: dict, pdf_path: Path, outline_items: list[dict], ocr_lang: str | None = None) -> set[int]:
+    return set(_toc_rows(ir, pdf_path, outline_items, ocr_lang))
 
 
-def printed_toc(ir: dict, pdf_path: Path, outline_items: list[dict]) -> dict:
-    """Rebuild printed TOC pages as entry lists; return stats."""
+def printed_toc(ir: dict, pdf_path: Path, outline_items: list[dict], ocr_lang: str | None = None) -> dict:
+    """Rebuild printed TOC pages as entry lists; return stats. ``ocr_lang`` is the language pages
+    without a text layer were read in: their rows are read off the page again (ADR-128)."""
     by_page = _page_text_blocks(ir)
     stats = {"pages": [], "entries": 0, "linked": 0}
-    toc_rows = _toc_rows(ir, pdf_path, outline_items)
+    toc_rows = _toc_rows(ir, pdf_path, outline_items, ocr_lang)
     if not toc_rows:
         return stats
     entries = [(pi, r) for pi in sorted(toc_rows) for r in toc_rows[pi]]

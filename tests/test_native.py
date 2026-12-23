@@ -1250,3 +1250,69 @@ def test_numbered_step_title_over_smaller_panel_text_is_a_heading(tmp_path):
     assert any(b["kind"] == "heading" and b["content"].get("text") == title for b in blocks)
     assert any(b["kind"] == "paragraph" and b["content"]["text"].startswith("패널 안 글 0번") for b in blocks)
     assert not any(b["kind"] == "heading" and b["content"].get("text", "").startswith("②") for b in blocks)
+
+
+def _listing_rows(rows, cw=6.0, x0=100.0, pitch=12.0):
+    """Lines of a listing on a grid: each row is [(column, text), ...], spaces not drawn."""
+    from pubify.engines.native import Char, Line
+
+    lines = []
+    for r, cells in enumerate(rows):
+        base = 700.0 - pitch * r
+        chars = []
+        for col, text in cells:
+            for k, ch in enumerate(text):
+                if ch != " ":
+                    x = x0 + cw * (col + k)
+                    chars.append(Char(ch, (x, base, x + cw, base + 10), x, base, 10.0, "Mono", True))
+        lines.append(Line(chars, " ".join(t for _, t in cells)))
+    return lines
+
+
+def test_a_numbered_line_too_long_for_the_measure_is_one_line_again():
+    """A book numbers its listings and sets them to both margins: a long line is spread
+    to the right edge and goes on under the numbers. It is one line, with one space
+    where each spread one was, and the rest of the listing starts at the code."""
+    from pubify.engines.native import _reconstruct_code
+
+    rows = [
+        [(1, "1:"), (4, "a = 1")],
+        [(3, "2:"), (8, "resource"), (19, '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"')],  # each space is three cells wide
+        [(0, '"bbbb" {')],
+        [(1, "3:"), (6, "x = 2")],
+        [(1, "4:"), (4, "}")],
+        [(48, "5:")],  # alone on its row, at the right edge
+        [(0, "#" * 50)],
+        [(0, "####")],
+    ]
+    log, ann = [], []
+    text, _, _ = _reconstruct_code(_listing_rows(rows), log, ann)
+    assert text == 'a = 1\nresource "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "bbbb" {\n  x = 2\n}\n' + "#" * 54 + "\n"
+    assert [a["text"] for a in ann if a["kind"] == "line_number"] == ["1:", "2:", "3:", "4:", "5:"]
+
+
+def test_a_menu_of_two_numbers_keeps_the_line_under_it():
+    from pubify.engines.native import _reconstruct_code
+
+    rows = [[(0, "2:"), (3, "unchanged one")], [(0, "3:"), (3, "unchanged two")], [(0, "Update>>")]]
+    text, _, _ = _reconstruct_code(_listing_rows(rows), [], [])
+    assert text.rstrip("\n").split("\n")[-1] == "Update>>"
+
+
+def test_code_that_begins_with_a_digit_is_not_part_of_its_line_number():
+    from pubify.engines.native import _reconstruct_code
+
+    rows = [[(1, "8:"), (4, "<body>")], [(1, "9:"), (6, "3 + 4")], [(0, "10:"), (6, "5 * 12")], [(0, "11:"), (4, "</body>")]]
+    ann = []
+    text, _, _ = _reconstruct_code(_listing_rows(rows), [], ann)
+    assert text == "<body>\n  3 + 4\n  5 * 12\n</body>\n"
+    assert [a["text"] for a in ann] == ["8:", "9:", "10:", "11:"]
+
+
+def test_the_keys_of_a_map_are_not_line_numbers():
+    from pubify.engines.native import _reconstruct_code
+
+    rows = [[(0, "m := map[int]string{")], [(4, "1:"), (7, '"January",')], [(4, "2:"), (7, '"February",')], [(4, "3:"), (7, '"March",')],
+            [(0, "}")], [(0, "for k, v := range m {")], [(4, 'fmt.Println(k, "->", v)')], [(0, "}")]]
+    text, _, _ = _reconstruct_code(_listing_rows(rows), [], [])
+    assert text.split("\n")[1:5] == ['    1: "January",', '    2: "February",', '    3: "March",', "}"]

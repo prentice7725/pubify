@@ -19,5 +19,17 @@ def synthetic_dir() -> Path:
     return SYNTHETIC
 
 
+@pytest.fixture(scope="session")
+def mixed_book(synthetic_dir, tmp_path_factory) -> tuple[Path, int]:
+    """``text_mixed.pdf`` converted once, with EPUBCheck: the output folder and the exit code.
+    EPUBCheck starts a JVM (about six seconds), so tests that only read the result share this
+    one. A test that changes the folder copies it first."""
+    from pubify.convert import convert
+
+    out = tmp_path_factory.mktemp("mixed") / "book"
+    code = convert(synthetic_dir / "text_mixed.pdf", out, tables="native", authors=["Writer"])
+    return out, code
+
+
 def load_example(name: str) -> dict:
     return json.loads((EXAMPLES / name).read_text(encoding="utf-8"))

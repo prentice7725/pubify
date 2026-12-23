@@ -40,6 +40,7 @@ dev = [
   "pytest>=8",
   "reportlab>=4.2",
   "cryptography>=43",
+  "pytest-xdist>=3.6",
 ]
 
 [build-system]
@@ -54,4 +55,7 @@ packages = ["src/pubify"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -p no:cacheprovider"
+addopts = "-ra -p no:cacheprovider --strict-markers"
+markers = [
+  "slow: starts a heavy outside tool (Docling, a wheel install, a browser); leave out with -m \"not slow\"",
+]

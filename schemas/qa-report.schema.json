@@ -170,6 +170,7 @@
         "code_frames_dropped": {"type": "integer", "minimum": 0},
         "joined_across_pages": {"type": "integer", "minimum": 0},
         "code_joined_across_pages": {"type": "integer", "minimum": 0},
+        "tables_joined_across_pages": {"type": "integer", "minimum": 0},
         "footnotes_joined_across_pages": {"type": "integer", "minimum": 0},
         "captions_across_pages": {"type": "integer", "minimum": 0},
         "figure_side_parts": {"type": "integer", "minimum": 0},

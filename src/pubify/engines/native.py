@@ -16,6 +16,7 @@ Code text is reconstructed from glyph origins on a monospace grid
 """
 from __future__ import annotations
 
+import bisect
 import ctypes
 import functools
 import math
@@ -491,6 +492,14 @@ def _is_mono(line: Line) -> bool:
 # --------------------------------------------------------------------------- code
 
 
+def _cell_end(c: Char, cw: float) -> float:
+    """Where the cell of a glyph of a listing ends. A full-width glyph fills two cells
+    whatever its ink box ("く" is narrow)."""
+    if c.ch.isascii():
+        return c.ox + cw
+    return max(c.box[2], c.ox + 2 * cw) if _wide(c.ch) else max(c.box[2], c.ox + 0.9 * cw)
+
+
 def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict], cw_hint: float | None = None,
                      highlight: set[int] | None = None) -> tuple[str, list[int], int]:
     cws = [w for w in (_cell_width(ln) for ln in lines) if w]
@@ -512,8 +521,9 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
     numbered = []
     for row in rows:
         tok = ""
-        for c in row:
-            if c.ch.isdigit() or c.ch in ":.":
+        for k, c in enumerate(row):
+            # the number ends at a space: code that begins with a digit is not part of it
+            if (c.ch.isdigit() or c.ch in ":.") and not (tok and (c.space_before or c.ox - row[k - 1].ox > 1.5 * cw)):
                 tok += c.ch
             else:
                 break
@@ -522,16 +532,48 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
     steps_ok = all(b_ - a == 1 for a, b_ in zip(nums, nums[1:]))
     separated = all(t.endswith((":", ".")) for t in numbered if t)
     gutter_left = None
-    if len(nums) >= max(2, int(0.6 * len(rows))) and steps_ok and separated:
-        ends = []
+    stretched: dict[int, float] = {}  # row -> the width of one space on it
+    ends: dict[int, float] = {}  # row -> where the last glyph of its number begins
+    # Rows that go on from a line too long for the measure have no number. Such a row
+    # starts under the numbers (line numbers are the leftmost thing of a listing, give
+    # or take a digit: the keys of a map are not), after a long row that runs to the right edge. It is not
+    # counted among the rows that should have a number.
+    # (two numbers are too few to tell line numbers from a numbered menu)
+    cont: set[int] = set()  # rows that go on with the numbered line above them
+    if len(nums) >= 3 and steps_ok and separated:
+        under = statistics.median(row[len(tok) - 1].ox for row, tok in zip(rows, numbered) if tok) + cw
+        lo = min(row[0].ox for row, tok in zip(rows, numbered) if tok)
+        edge = max(row[-1].box[2] for row in rows if row) - 8 * cw
+        cont = {idx for idx, row in enumerate(rows) if row and not numbered[idx] and lo - 1.5 * cw <= row[0].ox < under
+                and (idx == 0 or (rows[idx - 1] and rows[idx - 1][-1].box[2] >= edge and rows[idx - 1][-1].box[2] - lo >= 30 * cw))}
+    if not (len(nums) >= max(2, int(0.6 * (len(rows) - len(cont)))) and steps_ok and separated):
+        cont = set()
+    if len(nums) >= max(2, int(0.6 * (len(rows) - len(cont)))) and steps_ok and separated:
         for idx, tok in enumerate(numbered):
             if tok:
-                ends.append(rows[idx][len(tok) - 1].ox)
+                ends[idx] = rows[idx][len(tok) - 1].ox
                 rows[idx] = rows[idx][len(tok):]
                 annotations.append({"kind": "line_number", "text": tok, "line": idx})
+        usual = statistics.median(ends.values())
+        # The row before one that goes on may be set to both margins: its number and
+        # its words are then spread, by the same amount for each space. (So is the last
+        # row, when the page ends inside its line.)
+        far = max(row[-1].box[2] for row in rows if row) if any(rows) else 0.0
+        for idx in sorted({i - 1 for i in cont if i} | {len(rows) - 1}):
+            row = rows[idx]
+            gaps = [g for g in (b_.ox - _cell_end(a, cw) for a, b_ in zip(row, row[1:])) if g > 0.5 * cw]
+            wide = bool(gaps) and min(gaps) > 1.3 * cw  # between words: the indentation says nothing
+            moved = ends.get(idx, usual) - usual > 1.5 * cw
+            full = bool(row) and row[-1].box[2] >= far - 0.5 * cw  # runs to the right edge
+            if (wide or moved) if idx + 1 in cont else ((moved and (wide or not gaps)) or (wide and full)):
+                if idx in ends and row and row[0].ox - ends[idx] - cw > 0.5 * cw:
+                    gaps.append(row[0].ox - ends[idx] - cw)
+                stretched[idx] = min(gaps) if gaps else cw
         # code begins one cell after the separator ("NN: code")
-        gutter_left = max(ends) + 2 * cw
+        gutter_left = max(e for idx, e in ends.items() if idx not in stretched or len(stretched) == len(ends)) + 2 * cw
         log.append({"op": "line_number_removed", "detail": f"{len(nums)} leading line numbers", "line": None})
+        if cont:
+            log.append({"op": "other", "detail": f"{len(cont)} rows joined to the numbered line they go on from", "line": None})
 
     marks: dict[int, list[str]] = {}  # row -> its callout marks
     for idx, row in enumerate(rows):
@@ -579,12 +621,15 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
         keep = [i for i in range(len(rows)) if i not in alone]
         marks = {keep.index(i): m for i, m in marks.items() if i not in alone}
         highlight = {keep.index(i) for i in highlight if i in keep} if highlight else highlight
+        cont = {keep.index(i) for i in cont if i in keep}
+        stretched = {keep.index(i): u for i, u in stretched.items() if i in keep}
+        ends = {keep.index(i): e for i, e in ends.items() if i in keep}
         rows, lines = [rows[i] for i in keep], [lines[i] for i in keep]
 
     nonempty = [r for r in rows if r]
     if not nonempty:
         return "", [], 0
-    left = min(r[0].ox for r in nonempty)
+    left = min((r[0].ox for idx, r in enumerate(rows) if r and idx not in cont), default=nonempty[0][0].ox)
     if gutter_left is not None:
         left = min(left, gutter_left)
     # Line pitch = the smallest common baseline gap, so uniformly double-spaced
@@ -598,8 +643,10 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
 
     out_lines: list[str] = []
     off_grid = 0
+    above = ""  # the row before, as it was read
     for idx, row in enumerate(rows):
-        if idx > 0:
+        unit = stretched.get(idx)
+        if idx > 0 and idx not in cont:
             gap = lines[idx - 1].baseline - lines[idx].baseline
             extra = int(round(gap / pitch)) - 1 if pitch > 0 else 0
             for _ in range(max(0, min(extra, 3))):
@@ -612,29 +659,40 @@ def _reconstruct_code(lines: list[Line], log: list[dict], annotations: list[dict
         prev = None
         for c in row:
             pos = (c.ox - left) / cw
-            if c.ch.isascii() and abs(pos - round(pos)) > 0.35:
+            if c.ch.isascii() and abs(pos - round(pos)) > 0.35 and not unit and idx not in cont:
                 # a narrow glyph earlier on the line ("<" in some coding faces, ADR-066)
                 # shifts what follows by part of a cell; a glyph that still steps whole
                 # cells (or that narrow glyph's 3/4 cell) from its ASCII neighbour is on the grid
                 step = (c.ox - prev.ox) / cw if prev is not None and prev.ch.isascii() else None
                 if step is None or abs(step - round(step)) > 0.3:
                     off_grid += 1
-            if prev is None:
-                n_sp = int(round(pos))  # indentation from the block's left edge
+            if prev is None and unit and idx in ends:
+                # one space after the number, then the indentation, all of it spread
+                n_sp = max(0, int(round((c.ox - ends[idx] - cw) / unit)) - 1)
+            elif prev is None:
+                n_sp = 0 if idx in cont else int(round(pos))  # indentation from the block's left edge
+            elif unit:
+                n_sp = int(round((c.ox - _cell_end(prev, cw)) / unit))
             else:
                 # Gap to the previous glyph. Proportional CJK glyphs in comments drift
                 # off the grid, so spacing is measured locally, not cumulatively.
                 # A full-width glyph fills two cells whatever its ink box ("く" is narrow).
-                prev_end = (prev.ox + cw if prev.ch.isascii() else max(prev.box[2], prev.ox + 2 * cw) if _wide(prev.ch)
-                            else max(prev.box[2], prev.ox + 0.9 * cw))
-                n_sp = int(round((c.ox - prev_end) / cw))
+                n_sp = int(round((c.ox - _cell_end(prev, cw)) / cw))
                 if n_sp <= 0 and c.space_before:
                     n_sp = 1  # a space the text layer has, narrower than a cell ("# 出", proportional)
             if n_sp > 0:
                 s.append(" " * n_sp)
             s.append(c.ch)
             prev = c
-        out_lines.append("".join(s).rstrip())
+        text = "".join(s).rstrip()
+        if idx in cont and out_lines:
+            # a row is broken at a space when it has one, and inside a word when it is one
+            # word; between two full-width glyphs there was no space to break at
+            at_space = " " in above.strip() and text and not (_wide(above[-1]) or _wide(text[0]))
+            out_lines[-1] += (" " if at_space else "") + text
+        else:
+            out_lines.append(text)
+        above = text
     sig = [len(l_) - len(l_.lstrip(" ")) for l_ in out_lines]
     if sig and any(sig):
         log.append({"op": "indent_from_geometry", "detail": f"cell width {cw:.2f}pt, left {left:.2f}pt", "line": None})
@@ -790,6 +848,43 @@ def _page_paths(page) -> tuple[list[tuple], list[tuple], list[tuple], list[tuple
     return h, v, other, rects
 
 
+PLACED_PARTS, PLACED_MAX_SHARE = 3, 0.6
+
+
+def _placed_drawings(page, page_area: float) -> list[tuple[float, float, float, float]]:
+    """Drawings the book placed as one object: a form on the page that holds several
+    paths or pictures and no text (an illustration made in another program). Its parts
+    need not touch (ovals, arrows and boxes of a flow diagram), so clustering by
+    distance cuts it into pieces; the form says where the whole drawing is.
+    A form that holds text or covers most of the page is a layer of the page itself."""
+    out = []
+    crop = crop_box(page)
+    for obj in page.get_objects(max_depth=1):
+        if obj.type != pdfium_c.FPDF_PAGEOBJ_FORM:
+            continue
+        kinds: list[int] = []
+        todo, depth = [obj.raw], 0
+        while todo and depth < 4 and len(kinds) < 2000:  # a form is often wrapped in another
+            nxt = []
+            for form in todo:
+                for i in range(min(pdfium_c.FPDFFormObj_CountObjects(form), 2000)):
+                    child = pdfium_c.FPDFFormObj_GetObject(form, i)
+                    kind = pdfium_c.FPDFPageObj_GetType(child)
+                    if kind == pdfium_c.FPDF_PAGEOBJ_FORM:
+                        nxt.append(child)
+                    else:
+                        kinds.append(kind)
+            todo, depth = nxt, depth + 1
+        drawn = sum(k != pdfium_c.FPDF_PAGEOBJ_TEXT for k in kinds)
+        if drawn < PLACED_PARTS or drawn < len(kinds):
+            continue
+        l, b, r, t = _clip(obj.get_bounds(), crop)
+        if r - l < 20 or t - b < 20 or (r - l) * (t - b) > PLACED_MAX_SHARE * page_area:
+            continue
+        out.append((l, b, r, t))
+    return out
+
+
 def _has_visible_text(page) -> bool:
     for obj in page.get_objects(max_depth=3):
         if (obj.type == pdfium_c.FPDF_PAGEOBJ_TEXT
@@ -907,6 +1002,32 @@ def _below_white_band(img, crop, box, scale: float, share: float = 0.2):
         else:
             run += 1
     return None
+
+
+def _drawn_beside(page, box, lines: list, others: list, ref: float) -> bool:
+    """Whether something is drawn in a picture's box beside these lines, at their height: the
+    lines are a note inside a drawing then, not text set under it. Seen in the page's picture,
+    where a caption's ground is one flat colour: a frame's rule or a speck is not a drawing,
+    and a title in its own type is no note."""
+    if page.get_rotation() or max(ln.size for ln in lines) > 1.02 * ref:
+        return False
+    crop = crop_box(page)
+    size = max(ln.size for ln in lines)
+    x0, x1 = min(ln.box[0] for ln in lines), max(ln.box[2] for ln in lines)
+    y0, y1 = min(ln.box[1] for ln in lines), max(ln.box[3] for ln in lines)
+    # the wider side, clear of the frame and of the lines themselves
+    l, r = (x1 + size, box[2] - 4) if box[2] - x1 >= x0 - box[0] else (box[0] + 4, x0 - size)
+    if r - l < 4 * size or any(o.box[0] < r and o.box[2] > l and o.box[1] < y1 and o.box[3] > y0
+                               for o in others if all(o is not ln for ln in lines)):
+        return False  # no room beside them, or text there: no telling
+    scale = 2
+    img = page.render(scale=scale).to_pil().convert("L")
+    part = img.crop((int((l - crop[0]) * scale), int((crop[3] - y1) * scale), int((r - crop[0]) * scale), int((crop[3] - y0) * scale)))
+    if part.width < 2 or part.height < 2:
+        return False
+    tones = part.histogram()
+    ground = max(range(256), key=tones.__getitem__)
+    return sum(n for v, n in enumerate(tones) if abs(v - ground) >= 40) >= 0.03 * part.width * part.height
 
 
 SMALL_PICTURE = 0.08  # of the page: an ornament, not an illustration with words on it
@@ -1095,14 +1216,20 @@ def _frames(h: list[tuple], v: list[tuple], tol: float = 3.0) -> list[dict]:
     return out
 
 
-def _tables(h: list[tuple], v: list[tuple], shapes: list[tuple] = (), pictures: list[tuple] = ()) -> list[dict]:
+def _tables(h: list[tuple], v: list[tuple], shapes: list[tuple] = (), pictures: list[tuple] = (),
+            one_row: bool = False) -> list[dict]:
+    """Ruled grids. ``one_row`` also gives a single ruled row of three columns or more,
+    marked ``tail``: the last row of a table that began on the page before (ADR-144)."""
     tables = []
     for box, _ in _cluster(h + v, pad=3.0):
         hs = sorted({round((ln[1] + ln[3]) / 2, 0) for ln in h if _contains(box, ln)}, reverse=True)
         vs = sorted({round((ln[0] + ln[2]) / 2, 0) for ln in v if _contains(box, ln)})
         hs = [y for i, y in enumerate(hs) if i == 0 or abs(hs[i - 1] - y) > 3]
         vs = [x for i, x in enumerate(vs) if i == 0 or abs(x - vs[i - 1]) > 3]
-        if len(hs) < 3 or len(vs) < 3:
+        if one_row and len(hs) == 1 and len(vs) >= 4 and box[3] - hs[0] > 3:
+            hs = [round(box[3], 0)] + hs  # cut by the page break: no rule over the row
+        tail = one_row and len(hs) == 2 and len(vs) >= 3
+        if (len(hs) < 3 and not tail) or len(vs) < 3:
             continue
         # A table has an outer frame: rules that cross the whole grid. Diagrams made of
         # separate boxes do not. A rule drawn cell by cell is one rule.
@@ -1119,11 +1246,13 @@ def _tables(h: list[tuple], v: list[tuple], shapes: list[tuple] = (), pictures: 
             continue  # cells drawn one by one around photos and icons: a picture chart, kept a picture
         open_sides = (len(full_h) >= 3 and full_h[0] == hs[0] and full_h[-1] == hs[-1] and len(full_v) == len(vs) >= 2
                       and vs[0] - box[0] > 3 and box[2] - vs[-1] > 3)
-        if (len(full_h) >= 2 and len(full_v) >= 2) or open_sides:
+        if (len(full_h) >= (1 if tail else 2) and len(full_v) >= 2) or open_sides:
             # a table open at the sides (no outer verticals): the ends of the rules
             # bound the outer columns
             cols = ([round(box[0], 0)] if vs[0] - box[0] > 3 else []) + vs + ([round(box[2], 0)] if box[2] - vs[-1] > 3 else [])
-            tables.append({"box": box, "rows": hs, "cols": cols})
+            if tail and len(cols) < 4:
+                continue
+            tables.append({"box": box, "rows": hs, "cols": cols, "tail": tail})
     return tables
 
 
@@ -1327,12 +1456,66 @@ ASIDE_HEIGHT = 0.7  # of the page: a taller box is the page's ground, not a note
 ASIDE_LINE = 0.6    # of the box: a line of its text reaches this far across it (a shape with a label does not)
 
 
-def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, body_hint: float | None = None,
-                   scan_pictures: list[tuple] | None = None, scan_rules: tuple[list, list] | None = None,
-                   asides: list | None = None) -> list[Region]:
+@dataclass
+class _PageWork:
+    """One page while it is classified: what the stages of ``_classify_page`` share. Each stage
+    takes the lines it reads out of ``remaining`` and adds its regions; the rules of the page
+    (``h``, ``v``) and its other paths lose what a stage used."""
+    page: object
+    pindex: int
+    body_hint: float | None
+    scan_pictures: list[tuple] | None
+    issues: list[dict]
+    asides: list | None
+    l0: float  # the crop box
+    b0: float
+    r0: float
+    t0: float
+    lines: list[Line]      # every line read on the visible page
+    remaining: list[Line]  # the lines no region holds yet
+    regions: list[Region]
+    h: list                # horizontal rules, drawn or seen on a scan
+    v: list
+    other: list            # paths that are not rules
+    rects: list
+    drawn_rules: list      # the horizontal rules as drawn, before any stage took its own
+    seen_rules: bool       # the rules were seen in the page picture (a scan)
+    frames: list
+    mono: dict[int, bool]  # by id of a line: set in a monospace face, and not a caption or table text
+    used_rects: set = field(default_factory=set)       # rectangles that hold code, or a panel
+    panels: list = field(default_factory=list)         # boxes around prose and a listing (ADR-060)
+    highlights: list = field(default_factory=list)     # strips behind emphasised lines of code (F-22)
+    code_boxes: list = field(default_factory=list)
+    ref: float = 10.0                                  # the text size the tables and figures measure by
+    images: list = field(default_factory=list)
+    table_boxes: list = field(default_factory=list)
+    vec: list = field(default_factory=list)            # the vector paths that may be parts of figures
+    text_boxes: list = field(default_factory=list)     # boxes around running text: asides on the page
+
+    @property
+    def pw(self) -> float:
+        return self.r0 - self.l0
+
+    @property
+    def ph(self) -> float:
+        return self.t0 - self.b0
+
+    @property
+    def page_area(self) -> float:
+        return self.pw * self.ph
+
+    def add_code(self, block_lines: list[Line], container=None) -> None:
+        block_lines = sorted(block_lines, key=lambda ln: -ln.baseline)
+        box = (min(ln.box[0] for ln in block_lines), min(ln.box[1] for ln in block_lines), max(ln.box[2] for ln in block_lines), max(ln.box[3] for ln in block_lines))
+        self.regions.append(Region("code", box, block_lines, {"container": container}))
+        for ln in block_lines:
+            self.remaining.remove(ln)
+
+
+def _page_work(page, lines: list[Line], issues: list[dict], pindex: int, body_hint: float | None,
+               scan_pictures: list[tuple] | None, scan_rules: tuple[list, list] | None, asides: list | None) -> _PageWork:
+    """The lines of the visible page, its rules and other paths, and which lines are monospace."""
     l0, b0, r0, t0 = crop_box(page)
-    pw, ph = r0 - l0, t0 - b0
-    page_area = pw * ph
     regions: list[Region] = []
     remaining = []
     for ln in lines:
@@ -1356,16 +1539,14 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
     # Pro Git 484쪽) are table text, not code
     grids = [tb["box"] for tb in _tables(h, v)]
     mono = {id(ln): _is_mono(ln) and not _CAPTION.match(ln.text) and not any(_center_in(g, ln.box) for g in grids) for ln in lines}
+    return _PageWork(page, pindex, body_hint, scan_pictures, issues, asides, l0, b0, r0, t0, lines, remaining, regions,
+                     h, v, other, rects, drawn_rules, seen_rules, frames, mono)
 
-    def add_code(block_lines: list[Line], container=None):
-        block_lines = sorted(block_lines, key=lambda ln: -ln.baseline)
-        box = (min(ln.box[0] for ln in block_lines), min(ln.box[1] for ln in block_lines), max(ln.box[2] for ln in block_lines), max(ln.box[3] for ln in block_lines))
-        regions.append(Region("code", box, block_lines, {"container": container}))
-        for ln in block_lines:
-            remaining.remove(ln)
 
-    labels_for_code: list[tuple[Line, int]] = []  # (label line, index of the code region it names)
-
+def _command_boxes_as_code(s: _PageWork) -> None:
+    """Lines between two full-width rules that read as shell input are code."""
+    page, pindex, body_hint, pw, remaining, regions, h, mono = s.page, s.pindex, s.body_hint, s.pw, s.remaining, s.regions, s.h, s.mono
+    add_code = s.add_code
     # 0) Command boxes: lines between two full-width rules that read as shell input
     #    ("$ terraform plan") are code even when set in a proportional font (ADR-070),
     #    and so is a box cut by the page end when the next page holds its rest (ADR-071).
@@ -1386,6 +1567,14 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         if seg in h:
             h.remove(seg)
 
+
+def _code_boxes(s: _PageWork) -> None:
+    """Rectangles and frames whose lines are mostly monospace hold code; a short label on top
+    names the box, a box around prose and a listing is a panel, a strip in a box marks lines."""
+    b0, t0, pw, page_area, lines, remaining, regions, h, v = s.b0, s.t0, s.pw, s.page_area, s.lines, s.remaining, s.regions, s.h, s.v
+    rects, frames, mono = s.rects, s.frames, s.mono
+    add_code = s.add_code
+    labels_for_code: list[tuple[Line, int]] = []  # (label line, index of the code region it names)
     # 1) Code containers: a rectangle (background fill or border) whose lines are mostly monospace.
     used_rects = set()
     panels = []  # boxes around prose and a listing: asides, neither code nor pictures (ADR-060)
@@ -1470,7 +1659,13 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
 
     for label, idx in labels_for_code:
         regions.append(Region("caption", label.box, [label], {"target": regions[idx]}))
+    s.used_rects, s.panels, s.highlights = used_rects, panels, highlights
 
+
+def _code_runs(s: _PageWork) -> None:
+    """Runs of monospace lines outside any box, grown over the lines on their grid."""
+    remaining, regions, mono, highlights = s.remaining, s.regions, s.mono, s.highlights
+    add_code = s.add_code
     # 2) Runs of monospace lines; short lines that sit on the run's grid are kept in the run.
     run: list[Line] = []
     pending: list[Line] = []
@@ -1544,7 +1739,12 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         for rg in regions:
             if rg.kind == "code":
                 rg.extra["highlight"] = {i for i, ln in enumerate(rg.lines) if any(_center_in(hb, ln.box) for hb in highlights)}
+    s.code_boxes = code_boxes
 
+
+def _aside_boxes(s: _PageWork) -> None:
+    """Tinted boxes around running text are handed back in ``asides`` (ADR-122)."""
+    page, asides, pw, ph, lines, rects, used_rects = s.page, s.asides, s.pw, s.ph, s.lines, s.rects, s.used_rects
     # A drawn box around running text (a tinted note, a warning) is an aside (ADR-122):
     # its box is handed back, and the text blocks in it are marked when they are made.
     if asides is not None:
@@ -1559,6 +1759,10 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
                     and _tinted(page, box)):
                 asides.append(tuple(box))
 
+
+def _rects_to_paths(s: _PageWork) -> None:
+    """Rectangles that hold no code become rules (a stroked frame) or figure parts."""
+    h, v, other, rects, used_rects = s.h, s.v, s.other, s.rects, s.used_rects
     # Rectangles not used as code containers become table borders or figure parts.
     for rc in rects:
         if rc in used_rects:
@@ -1570,6 +1774,51 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         else:
             other.append((l, b, r, t, filled))
 
+
+def _layer_spaces(lines: list[Line]) -> tuple[set[int], set[int]]:
+    """The characters the text layer puts a space after, and the last character of each line
+    (by ``id``). A line whose text does not match its characters says nothing."""
+    spaced, ends = set(), set()
+    for ln in lines:
+        if not ln.chars or sum(1 for ch in ln.raw if not ch.isspace()) != len(ln.chars):
+            continue
+        ends.add(id(ln.chars[-1]))
+        k = 0
+        for ch in ln.raw:
+            if not ch.isspace():
+                k += 1
+            elif k:
+                spaced.add(id(ln.chars[k - 1]))
+    return spaced, ends
+
+
+_TABLE_FILLED = 0.3  # of the cells of a table hold text
+
+
+def _words_across(lines: list, cols: list, v: list, spaced: set) -> int:
+    """Words that run from one column of a grid into the next with no rule drawn between
+    their characters there. A word of a table stays in its cell; one in a merged cell
+    crosses an edge once."""
+    n = 0
+    for ln in lines:
+        chars = sorted(ln.chars, key=lambda c: c.ox)
+        across = False
+        for a, c in zip(chars, chars[1:]):
+            if c.ox - a.box[2] > 0.35 * c.size or id(a) in spaced:
+                n, across = n + across, False
+                continue
+            ax, cx, cy = (a.box[0] + a.box[2]) / 2, (c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2
+            if bisect.bisect(cols, ax) != bisect.bisect(cols, cx) and not any(
+                    ax - 1 <= (g[0] + g[2]) / 2 <= cx + 1 and g[1] - 1 <= cy <= g[3] + 1 for g in v):
+                across = True
+        n += across
+    return n
+
+
+def _ruled_tables(s: _PageWork) -> None:
+    """Tables from ruled grids, and a line read across two tables split per table."""
+    page, body_hint, scan_pictures, page_area, remaining, regions, h, v, other = s.page, s.body_hint, s.scan_pictures, s.page_area, s.remaining, s.regions, s.h, s.v, s.other
+    seen_rules = s.seen_rules
     # Tables from ruled grids.
     ref = body_hint or (statistics.median(ln.size for ln in remaining) if remaining else 10.0)
     images = _page_images(page, page_area)
@@ -1579,11 +1828,16 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         images = [tuple(b) for b in scan_pictures]
     # the grid and the filled head row of a table seen in a scan were found as ink beside
     # the text too: there the rules decide, and the ink inside a table is no picture
-    for tb in _tables(h, v, [o[:4] for o in other], [] if seen_rules else images):
+    for tb in _tables(h, v, [o[:4] for o in other], [] if seen_rules else images, one_row=not seen_rules):
         box = tb["box"]
         inside = [ln for ln in remaining if _center_in(box, ln.box)]
         if not inside:
             continue
+        if tb["tail"] and (any(ln.box[1] >= box[3] for ln in remaining) or any(_overlap(box, im) for im in images)
+                           or box[3] - box[1] > 8 * ref  # a screenshot with a frame, not a row
+                           or any(not any(_center_in((x0, box[1], x1, box[3]), c.box) for ln in inside for c in ln.chars)
+                                  for x0, x1 in zip(tb["cols"], tb["cols"][1:]))):
+            continue  # one ruled row is a table's last row only at the head of the page, with every cell filled
         if seen_rules and any(_contains(im, box, pad=3) and (im[2] - im[0]) * (im[3] - im[1]) >= 1.5 * (box[2] - box[0]) * (box[3] - box[1])
                               for im in images):
             continue  # a ruled part of a larger drawing seen on the scan: the panel of a diagram
@@ -1593,17 +1847,38 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
                for ri in range(len(rows) - 1) for ci in range(len(cols) - 1)):
             continue  # nested frames around running text (a page border, a boxed exercise), not a table
         cells = []
+        spaced, ends = _layer_spaces(inside)
+        in_cells = {}
         for ri in range(len(rows) - 1):
             for ci in range(len(cols) - 1):
                 cell_box = (cols[ci], rows[ri + 1], cols[ci + 1], rows[ri])
                 chars = [c for ln in inside for c in ln.chars if _center_in(cell_box, c.box)]
                 chars.sort(key=lambda c: (-round(c.oy), c.ox))
+                in_cells[ri, ci] = chars
+        # the text layer marks line ends in this table if it marks one where a cell goes on to a new line
+        hinted = any(abs(a.oy - c.oy) > 0.6 * c.size and id(a) in ends and id(a) in spaced
+                     for chars in in_cells.values() for a, c in zip(chars, chars[1:]))
+        for ri in range(len(rows) - 1):
+            for ci in range(len(cols) - 1):
+                chars = in_cells[ri, ci]
                 text = ""
                 for a, c in zip([None] + chars, chars):
-                    if a is not None and (abs(a.oy - c.oy) > 0.6 * c.size or c.ox - a.box[2] > 0.35 * c.size):
-                        text += " "
+                    if a is None:
+                        pass
+                    elif abs(a.oy - c.oy) > 0.6 * c.size:
+                        # a new line in the cell: inside a word where the text layer marks its line
+                        # ends and marks none here ("쓰" / "레기"), as in running text
+                        if not (hinted and id(a) in ends and id(a) not in spaced and "가" <= a.ch <= "힣" and "가" <= c.ch <= "힣"):
+                            text += " "
+                    elif c.ox - a.box[2] > 0.35 * c.size or id(a) in spaced:
+                        text += " "  # ... and a space of the text layer counts, however tightly the table is set
                     text += c.ch
-                cells.append({"row": ri, "col": ci, "text": text, "is_header": ri == 0})
+                cells.append({"row": ri, "col": ci, "text": text, "is_header": ri == 0 and not tb["tail"]})
+        if sum(1 for c_ in cells if c_["text"]) < _TABLE_FILLED * len(cells) or _words_across(inside, cols, v, spaced) >= 2:
+            # the boxes of a diagram, the axes of a graph, a title on squared paper: rules
+            # that make a grid, but most of its cells are empty, or its words run from one
+            # cell into the next where no rule is drawn. It is left to be a picture.
+            continue
         if seen_rules and (sum(1 for c_ in cells if c_["text"]) < _SEEN_TABLE_FILLED * len(cells)
                            or len({c_["row"] for c_ in cells if c_["text"]}) < len(rows) - 1
                            or len({c_["col"] for c_ in cells if c_["text"]}) < len(cols) - 1):
@@ -1626,7 +1901,145 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         if parts:
             remaining.remove(ln)
             regions += [Region("paragraph", p_.box, [p_]) for p_ in parts]
+    s.ref, s.images, s.table_boxes = ref, images, table_boxes
 
+
+def _label_pieces(ln) -> list[tuple[float, float, int]]:
+    """(x0, x1, characters) of the labels a line is made of: labels side by side on one
+    baseline are read as one line, with a gap of two characters or more between them."""
+    chars = sorted(ln.chars, key=lambda c: c.box[0])
+    out = [[chars[0].box[0], chars[0].box[2], 1]]
+    for a, c in zip(chars, chars[1:]):
+        if c.box[0] - a.box[2] > 2 * max(a.size, c.size):
+            out.append([c.box[0], c.box[2], 1])
+        else:
+            out[-1][1], out[-1][2] = max(out[-1][1], c.box[2]), out[-1][2] + 1
+    return [tuple(o) for o in out]
+
+
+def _figure_label(ln, ref: float, body_font: str | None = None) -> bool:
+    """A line in the small print of a drawing's labels: not running text, not a caption.
+    Or a few words in the size of the text, in a face the text is not set in (ADR-149)."""
+    if _CAPTION.match(ln.text) or _CAPTION_UNNUMBERED.match(ln.text):
+        return False
+    longest = max(n for _, _, n in _label_pieces(ln))
+    if ln.size <= 0.95 * ref:
+        return longest <= 30
+    return bool(body_font) and ln.size <= 1.02 * ref and longest <= 15 and all(c.font != body_font for c in ln.chars)
+
+
+def _join_figure_pieces(merged: list[list], clusters: list, shapes: dict, lines: list, labels: list, ref: float, pw: float,
+                        taken: list, body_font: str | None = None) -> dict[int, list[float]]:
+    """The pieces of one drawing that were grouped apart are put together (ADR-139): two
+    drawings one over the other or side by side with nothing but labels between them, a small
+    piece beside a drawing (an icon the arrows start from), and the labels set just outside
+    its box. ``merged`` holds [box, origin, parts]; only drawings of paths are joined.
+
+    Returns, by id of an entry, the x of the gaps where drawings standing well apart side by
+    side were joined: the picture may be shown as panels there, one over the other on a
+    narrow screen (ADR-140)."""
+    splits: dict[int, list[float]] = {}
+    def free(u, parts) -> bool:
+        return (not any(_center_in(u, ln.box) and not any(_center_in(pt, ln.box) for pt in parts) and not _figure_label(ln, ref, body_font)
+                        for ln in lines)
+                and not any(_overlap(u, tb) and not any(_overlap(pt, tb) for pt in parts) for tb in taken))
+
+    def captions(bx) -> list:
+        return [id(ln) for ln in lines if _CAPTION.match(ln.text) and bx[0] <= (ln.box[0] + ln.box[2]) / 2 <= bx[2]
+                and max(ln.box[1] - bx[3], bx[1] - ln.box[3]) <= 3 * ref and not _center_in(bx, ln.box)]
+
+    def near(a, b_) -> bool:
+        gx, gy = max(a[0], b_[0]) - min(a[2], b_[2]), max(a[1], b_[1]) - min(a[3], b_[3])
+        if gx <= 0:  # one over the other
+            return gy <= 2 * ref and -gx >= 0.5 * min(a[2] - a[0], b_[2] - b_[0])
+        if gy <= 0:  # side by side
+            return gx <= 2 * ref or (gx <= 0.25 * pw and -gy >= 0.6 * min(a[3] - a[1], b_[3] - b_[1]))
+        return False
+
+    changed = True
+    while changed:
+        changed = False
+        vecs = [m for m in merged if m[1] == "vector"]
+        for i, a in enumerate(vecs):
+            for b_ in vecs[i + 1:]:
+                u = _union(a[0], b_[0])
+                ca, cb = captions(a[0]), captions(b_[0])
+                # a frame with text set under its picture is cut there: it is not joined to
+                # the one over or under it
+                over = max(a[0][0], b_[0][0]) < min(a[0][2], b_[0][2])
+                if (near(a[0], b_[0]) and free(u, a[2] + b_[2]) and not (ca and cb and ca != cb)
+                        and not (over and (_text_under(a[0], lines, ref) or _text_under(b_[0], lines, ref)))):
+                    gap = (max(a[0][0], b_[0][0]), min(a[0][2], b_[0][2]))
+                    xs = splits.pop(id(a), []) + splits.pop(id(b_), [])
+                    if gap[0] - gap[1] > 2 * ref and not over:
+                        xs.append((gap[0] + gap[1]) / 2)
+                    if xs:
+                        splits[id(a)] = xs
+                    a[0], a[2] = u, a[2] + b_[2]
+                    merged[:] = [m for m in merged if m is not b_]
+                    changed = True
+                    break
+            if changed:
+                break
+    def pieces(m) -> bool:
+        grown = False
+        for cbox, count in clusters:
+            box = m[0]
+            # beside the drawing, reaching a line and a half over or under it at most (an
+            # arrow that leaves it downwards), or close under or over it and mostly within
+            # its width (the second half of a diagram, too small to be a figure alone)
+            beside = (cbox[1] >= box[1] - 1.5 * ref and cbox[3] <= box[3] + 1.5 * ref
+                      and max(cbox[0], box[0]) - min(cbox[2], box[2]) <= 2 * ref)
+            stacked = (count >= 6 and max(cbox[1], box[1]) - min(cbox[3], box[3]) <= 2 * ref
+                       and min(cbox[2], box[2]) - max(cbox[0], box[0]) >= 0.5 * (cbox[2] - cbox[0]))
+            if (_contains(box, cbox, pad=1) or (shapes.get(tuple(cbox), 0) < 1 and count < 3) or cbox[3] - cbox[1] > box[3] - box[1]
+                    or not (beside or stacked)
+                    or any(_overlap(mm[0], cbox) for mm in merged if mm is not m)
+                    or any(_center_in(cbox, ln.box) and not _figure_label(ln, ref, body_font) for ln in lines)):
+                continue
+            u = _union(box, cbox)
+            if free(u, m[2] + [cbox]):
+                m[0] = u
+                m[2].append(cbox)
+                grown = True
+        return grown
+
+    for m in merged:
+        if m[1] == "raster":
+            continue
+        # a screenshot with leader lines drawn over it has its labels at the end of them
+        vector = m[1] == "vector"
+        if vector:
+            pieces(m)
+        for _ in range(6):  # a label reaches the next one: a note of three lines over the drawing
+            before = m[0]
+            for ln in labels:
+                box = m[0]
+                if (_contains(box, ln.box, pad=0.5) or not _figure_label(ln, ref, body_font) or not _overlap(box, ln.box, 1.2 * ln.size)
+                        or max(x1 - x0 for x0, x1, _ in _label_pieces(ln)) > 0.5 * (box[2] - box[0])):
+                    continue
+                if (not vector or ln.size > 0.95 * ref) and not box[1] <= (ln.box[1] + ln.box[3]) / 2 <= box[3]:
+                    continue  # a few words in the size of the text are a label beside a drawing, not over or under it
+                if any(o is not ln and len(o.text.strip()) > 30 and abs(o.size - ln.size) <= 0.1 * ln.size
+                       and 0 < abs(o.baseline - ln.baseline) <= 2 * ln.size and o.x0 < ln.box[2] and o.box[2] > ln.x0 for o in lines):
+                    continue  # a line of small print in a paragraph, not a label
+                u = _union(box, ln.box)
+                if any(_center_in(u, o.box) and not _center_in(box, o.box) and not _figure_label(o, ref, body_font) for o in lines):
+                    continue
+                if any(_overlap(u, mm[0]) for mm in merged if mm is not m):
+                    continue
+                m[0] = u
+            if m[0] == before:
+                break
+        while vector and pieces(m):  # the band a label is set on (a title over each panel)
+            pass
+    return splits
+
+
+def _figures(s: _PageWork) -> None:
+    """Figures: raster images and clusters of vector paths, with the text that labels them."""
+    page, pindex, scan_pictures, issues, b0, t0, ph, page_area, remaining = s.page, s.pindex, s.scan_pictures, s.issues, s.b0, s.t0, s.ph, s.page_area, s.remaining
+    regions, h, v, other, panels, code_boxes, ref, images, table_boxes = s.regions, s.h, s.v, s.other, s.panels, s.code_boxes, s.ref, s.images, s.table_boxes
     # Figures: raster images and clusters of vector paths.
     used_lines = {id(seg) for seg in h + v if any(_contains(tb, seg) for tb in table_boxes)}
     vec = []
@@ -1646,9 +2059,19 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             continue  # header/footer decoration
         vec.append(box)
     vec += [ln for ln in h + v if id(ln) not in used_lines and not any(_contains(tb, ln) for tb in table_boxes)]
-    figures = [(bx, "raster") for bx in images]
+    # a drawing placed whole comes first, so its pieces join it; not on a page read off
+    # its picture, and not a frame that holds running text
+    placed = [] if scan_pictures is not None else [
+        bx for bx in _placed_drawings(page, page_area)
+        if not (bx[1] > t0 - 0.07 * ph or bx[3] < b0 + 0.06 * ph) and not _holds_prose(bx, remaining, ref)
+        # a band or an ornament behind a title is no drawing: labels are not set larger than the text
+        and bx[3] - bx[1] >= 4 * ref and not any(_center_in(bx, ln.box) and ln.size >= 1.15 * ref for ln in remaining)
+        and sum(max(0.0, min(bx[2], cb[2]) - max(bx[0], cb[0])) * max(0.0, min(bx[3], cb[3]) - max(bx[1], cb[1]))
+                for cb in list(code_boxes) + list(table_boxes)) < 0.5 * (bx[2] - bx[0]) * (bx[3] - bx[1])]
+    figures = [(bx, "vector") for bx in placed] + [(bx, "raster") for bx in images]
     clusters = []
     shapes: dict[tuple, int] = {}  # per cluster: its parts that are shapes, not rules
+    members: dict[tuple, list] = {}  # per cluster: its paths
     text_boxes = list(panels)  # boxes around running text: their small print is an aside, not footnotes
     todo = [(*g, 0) for g in _cluster(vec, pad=8.0, members=True)]
     while todo:
@@ -1659,6 +2082,7 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             # hundreds of paths are a drawing, whatever text its extent reaches
             clusters.append((box, count))
             shapes[tuple(box)] = sum(1 for it in items if min(it[2] - it[0], it[3] - it[1]) >= 1.5)
+            members[tuple(box)] = items
             continue
         # A box around running text (a column, an aside, a page frame, a rule down the
         # margin): its frame and background are decoration, the text stays text. A
@@ -1714,8 +2138,20 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
                 continue  # text between them would fall inside
             m[0] = u
             m[2].append(cbox)
+    splits: dict[int, list[float]] = {}
+    if scan_pictures is None:
+        # the face the page's running text is set in: most characters of its long lines in body size
+        faces: dict[str, int] = {}
+        for ln in remaining:
+            if len(ln.text) >= 30 and abs(ln.size - ref) <= 0.05 * ref:
+                for c in ln.chars:
+                    faces[c.font] = faces.get(c.font, 0) + 1
+        splits = _join_figure_pieces(merged, clusters, shapes, remaining,
+                            [ln for ln in remaining if not (ln.box[1] > t0 - 0.07 * ph or ln.box[3] < b0 + 0.06 * ph)],
+                            ref, s.pw, list(code_boxes) + list(table_boxes), max(faces, key=faces.get) if faces else None)
     text_lines = len(remaining)
-    for box, origin, _parts in merged:
+    for entry in merged:
+        box, origin, _parts = entry
         inside = [ln for ln in remaining if _center_in(box, ln.box)]
         area = (box[2] - box[0]) * (box[3] - box[1])
         if origin == "vector" and area >= 0.5 * page_area and len(inside) > 5 and len(inside) >= 0.5 * text_lines:
@@ -1749,6 +2185,17 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             regions.append(Region("figure", box, [], {"origin": origin, "without_text": True}))
             continue
         under = _text_under(box, remaining, ref)
+        if under and origin == "vector":
+            # text set under a picture runs across it and has no drawing under it: narrow
+            # lines with paths below them (not the frame) are inside the drawing (the log
+            # window of a dashboard), and it is not cut there
+            cut = max(ln.box[3] for ln in remaining if id(ln) in under)
+            below = [ln for ln in remaining if id(ln) in under]
+            if max(ln.box[2] - ln.box[0] for ln in below) < 0.5 * (box[2] - box[0]) and (sum(1 for pt in _parts for it in members.get(tuple(pt), ())
+                   if it[3] < cut - 2 and it[2] - it[0] < 0.85 * (box[2] - box[0])) >= 3
+                    # ... or a drawing shows beside them that is no path (a shading, ADR-149)
+                    or _drawn_beside(page, box, below, remaining, ref)):
+                under = set()
         labels = [ln for ln in inside if id(ln) not in under]
         if under:
             # cut the picture above the text set inside its frame, clear of the 2pt crop
@@ -1758,12 +2205,25 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
             # a line left below the cut is no label of the picture any more: it stays
             # text, so it is not lost to an alt text the cut picture does not show
             labels = [ln for ln in labels if _center_in(box, ln.box)]
-        regions.append(Region("figure", box, labels, {"origin": origin}))
+        if origin != "raster" and any(_contains(pb, box, pad=12) for pb in placed):
+            # a label that starts inside a placed drawing and runs out of it ("다른 작업
+            # 흐름..." after the last arrow) is shown whole, not cut at the drawing's edge
+            for ln in labels:
+                box = _union(box, ln.box)
+        # panels: where no character of a label stands on the cut
+        cuts = sorted(x for x in splits.get(id(entry), ())
+                      if box[0] + 2 * ref < x < box[2] - 2 * ref and not any(c.box[0] < x < c.box[2] for ln in labels for c in ln.chars))
+        regions.append(Region("figure", box, labels, {"origin": origin, **({"split_x": cuts} if cuts else {})}))
         for ln in labels:
             remaining.remove(ln)
         if (box[2] - box[0]) * (box[3] - box[1]) > 0.6 * page_area and not labels:
             issues.append({"severity": "major", "rule": "figure.text_only_in_image", "message": "page-sized image without text layer; any text inside is not extracted", "block_id": None, "page_index": pindex, "bbox": None})
+    s.vec, s.text_boxes = vec, text_boxes
 
+
+def _formulas(s: _PageWork) -> None:
+    """Displayed formulas, kept as pictures with their text as the alternative."""
+    page_area, remaining, regions, vec = s.page_area, s.remaining, s.regions, s.vec
     for box, lines in _display_math(remaining, vec, page_area):
         alt, last = "", None
         for c in sorted((c for ln in lines for c in ln.chars if c.ch != "�"), key=lambda c: (round(c.box[0]), -c.box[3])):
@@ -1774,278 +2234,366 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         for ln in lines:
             remaining.remove(ln)
 
-    # Text: artifacts, captions, headings, lists, footnotes, paragraphs.
-    if remaining:
-        sizes = []
-        for ln in remaining:
-            sizes += [ln.size] * len(ln.text)
-        body = statistics.median(sizes) if sizes else 10.0
-        # Pages with long footnotes have more small text than body text (F-26): the body
-        # size is the largest size holding a quarter of the characters, unless that is
-        # far above the median (a title page).
-        if sizes:
-            hist: dict[float, int] = {}
-            for sz in sizes:
-                hist[round(sz * 2) / 2] = hist.get(round(sz * 2) / 2, 0) + 1
-            big = [sz for sz, n in hist.items() if n >= 0.25 * len(sizes) and sz <= 1.25 * body]
-            if big:
-                body = max(body, max(big))
-            # The book's body size wins when the page has text in it (F-26).
-            if body_hint:
-                near = [sz for sz in sizes if abs(sz - body_hint) <= 0.06 * body_hint]
-                if len(near) >= 30:
-                    body = statistics.median(near)
-        gaps = [a.baseline - b_.baseline for a, b_ in zip(remaining, remaining[1:]) if 0 < a.baseline - b_.baseline < 3 * max(a.size, 1)]
-        pitch = statistics.median(gaps) if gaps else 1.4 * body
-        # line pitch per text size: footnotes are set tighter than the body (F-26)
-        by_size: dict[float, list[float]] = {}
-        for a_, b2 in zip(remaining, remaining[1:]):
-            g = a_.baseline - b2.baseline
-            if round(a_.size * 2) == round(b2.size * 2) and 0 < g < 3 * max(a_.size, 1):
-                by_size.setdefault(round(a_.size * 2) / 2, []).append(g)
-        pitch_of = {k: statistics.median(v) for k, v in by_size.items() if len(v) >= 3}
-        fonts: dict[str, int] = {}
-        for ln in remaining:
-            for c in ln.chars:
-                fonts[c.font] = fonts.get(c.font, 0) + 1
-        body_font = max(fonts, key=fonts.get) if fonts else ""
-        # a note in small Hangul with larger Latin ("1 에스더 서든(Esther Surden)이 ...")
-        # is not a body line: all its Hangul or kana is small print
-        body_lines = [ln.baseline for ln in remaining if ln.size >= 0.95 * body
-                      and not (any(_wide(c.ch) for c in ln.chars) and max(c.size for c in ln.chars if _wide(c.ch)) <= 0.8 * body)
-                      and not (ln.box[1] > t0 - 0.06 * ph or ln.box[3] < b0 + 0.07 * ph)]
-        # a displayed formula is body matter: the text under it is not small print below the body
-        body_lines += [ln.baseline for rg in regions if rg.extra.get("formula") for ln in rg.lines
-                       if not (ln.box[1] > t0 - 0.06 * ph or ln.box[3] < b0 + 0.07 * ph)]
-        lowest_body = min(body_lines) if body_lines else t0
-        rights = sorted(ln.box[2] for ln in remaining)
-        column_right = rights[int(0.9 * (len(rights) - 1))]
-        block: list[Line] = []
 
-        level = [0]
-        line_items: list[Region] = []
+@dataclass
+class _TextMeasure:
+    """What the text left on a page measures: the sizes, pitches and edges its lines are told apart by."""
+    body: float                  # the size of the body text
+    pitch: float                 # the usual distance between two baselines
+    pitch_of: dict[float, float]  # the same per text size: footnotes are set tighter (F-26)
+    body_font: str
+    body_lines: list[float]      # the baselines of the lines in body size
+    lowest_body: float           # small print under this baseline is the footnote area
+    column_right: float          # where a full line ends
+    text_left: float
+    next_of: dict[int, Line]     # by id of a line: the line after it
+    mono: dict[int, bool]
+    text_boxes: list
+    b0: float
+    ph: float
 
-        def close_block(kind="paragraph"):
-            if kind == "paragraph" and _ragged_list(block):
-                # one item per line (an ingredient list): each line is its own paragraph
-                rows: list[list[Line]] = []
-                for ln in block:
-                    if rows and abs(rows[-1][-1].baseline - ln.baseline) <= 0.3 * ln.size:
-                        rows[-1].append(ln)
-                    else:
-                        rows.append([ln])
-                block.clear()
-                for row in rows:
-                    block.extend(row)
-                    close_block("list_line")
-                return
-            item = kind == "list_line"
-            if item:
-                kind = "paragraph"
-            if block:
-                bx = (min(ln.box[0] for ln in block), min(ln.box[1] for ln in block), max(ln.box[2] for ln in block), max(ln.box[3] for ln in block))
-                regions.append(Region(kind, bx, list(block), {"level": level[0]} if level[0] else {}))
-                if item:
-                    line_items.append(regions[-1])
+
+def _text_measure(s: _PageWork) -> _TextMeasure:
+    body_hint, b0, t0, ph, remaining, regions = s.body_hint, s.b0, s.t0, s.ph, s.remaining, s.regions
+    sizes = []
+    for ln in remaining:
+        sizes += [ln.size] * len(ln.text)
+    body = statistics.median(sizes) if sizes else 10.0
+    # Pages with long footnotes have more small text than body text (F-26): the body
+    # size is the largest size holding a quarter of the characters, unless that is
+    # far above the median (a title page).
+    if sizes:
+        hist: dict[float, int] = {}
+        for sz in sizes:
+            hist[round(sz * 2) / 2] = hist.get(round(sz * 2) / 2, 0) + 1
+        big = [sz for sz, n in hist.items() if n >= 0.25 * len(sizes) and sz <= 1.25 * body]
+        if big:
+            body = max(body, max(big))
+        # The book's body size wins when the page has text in it (F-26).
+        if body_hint:
+            near = [sz for sz in sizes if abs(sz - body_hint) <= 0.06 * body_hint]
+            if len(near) >= 30:
+                body = statistics.median(near)
+    gaps = [a.baseline - b_.baseline for a, b_ in zip(remaining, remaining[1:]) if 0 < a.baseline - b_.baseline < 3 * max(a.size, 1)]
+    pitch = statistics.median(gaps) if gaps else 1.4 * body
+    # line pitch per text size: footnotes are set tighter than the body (F-26)
+    by_size: dict[float, list[float]] = {}
+    for a_, b2 in zip(remaining, remaining[1:]):
+        g = a_.baseline - b2.baseline
+        if round(a_.size * 2) == round(b2.size * 2) and 0 < g < 3 * max(a_.size, 1):
+            by_size.setdefault(round(a_.size * 2) / 2, []).append(g)
+    pitch_of = {k: statistics.median(v) for k, v in by_size.items() if len(v) >= 3}
+    fonts: dict[str, int] = {}
+    for ln in remaining:
+        for c in ln.chars:
+            fonts[c.font] = fonts.get(c.font, 0) + 1
+    body_font = max(fonts, key=fonts.get) if fonts else ""
+    # a note in small Hangul with larger Latin ("1 에스더 서든(Esther Surden)이 ...")
+    # is not a body line: all its Hangul or kana is small print
+    body_lines = [ln.baseline for ln in remaining if ln.size >= 0.95 * body
+                  and not (any(_wide(c.ch) for c in ln.chars) and max(c.size for c in ln.chars if _wide(c.ch)) <= 0.8 * body)
+                  and not (ln.box[1] > t0 - 0.06 * ph or ln.box[3] < b0 + 0.07 * ph)]
+    # a displayed formula is body matter: the text under it is not small print below the body
+    body_lines += [ln.baseline for rg in regions if rg.extra.get("formula") for ln in rg.lines
+                   if not (ln.box[1] > t0 - 0.06 * ph or ln.box[3] < b0 + 0.07 * ph)]
+    lowest_body = min(body_lines) if body_lines else t0
+    rights = sorted(ln.box[2] for ln in remaining)
+    column_right = rights[int(0.9 * (len(rights) - 1))]
+    next_of = {id(x): y for x, y in zip(remaining, remaining[1:])}
+    text_left = min(x.x0 for x in remaining)
+    return _TextMeasure(body, pitch, pitch_of, body_font, body_lines, lowest_body, column_right, text_left, next_of, s.mono, s.text_boxes, b0, ph)
+
+
+def _page_furniture(remaining: list[Line], b0: float, ph: float) -> set[int]:
+    """The ids of the lines that are furniture of the page, not its text: the items of a header
+    bar near the top, and a thumb index written down the margin."""
+    # a header bar near the top: short items on one baseline far apart
+    # ("제 5 장 | 간단한 미분 계산해보기 ... 접선의 기울기")
+    bar = set()
+
+    def in_column(x: Line) -> bool:  # a line of a text column, not a lone header item
+        return any(o is not x and abs(o.x0 - x.x0) <= 2 and 0 < abs(x.baseline - o.baseline) <= 1.8 * x.size
+                   for o in remaining)
+
+    # vertical writing (a thumb index down the margin): upright glyphs stacked one
+    # or two to a line at the same x; short labels beside the stack go with it
+    tiny = sorted((ln for ln in remaining if len(ln.text.strip()) <= 3), key=lambda x: -x.baseline)
+    stacks: list[list[Line]] = []
+    for ln in tiny:
+        st = next((g for g in stacks if abs(g[-1].x0 - ln.x0) <= 3 and 0 < g[-1].baseline - ln.baseline <= 2 * ln.size), None)
+        if st:
+            st.append(ln)
+        else:
+            stacks.append([ln])
+    stacks = [g for g in stacks if len(g) >= 4]
+    stacked = {id(x) for g in stacks for x in g}
+    for a in remaining:
+        for b_ in remaining:
+            # a glyph of a vertical thumb index is no header item: a formula fragment
+            # level with it is not page furniture ("nxn-1" beside "【")
+            if (a is not b_ and abs(a.baseline - b_.baseline) <= 1 and len(a.text) <= 25 and len(b_.text) <= 25
+                    and b_.x0 - a.box[2] >= 4 * min(a.size, b_.size) and a.box[1] > b0 + 0.75 * ph
+                    and not (in_column(a) or in_column(b_)) and id(a) not in stacked and id(b_) not in stacked):
+                bar.update((id(a), id(b_)))
+    if stacks:
+        edge = min(x.x0 for g in stacks for x in g) - 3
+        # only in a margin: no longer line runs into the stack
+        if not any(len(x.text) > 6 and x.x0 < edge < x.box[2] for x in remaining):
+            for g in stacks:
+                bar.update(id(x) for x in g)
+            bar.update(id(x) for x in remaining if x.x0 >= edge and len(x.text.strip()) <= 6)
+    return bar
+
+
+def _own_face(ln: Line) -> str | None:
+    """The face a line is set in, when all its letters but a leading number are: a dash or
+    a bracket falls to another face ("A사 — 보고는 …"), and so does the number of a step
+    ("5." in bold before its title)."""
+    letters = [c for c in ln.chars if c.ch.isalpha()]
+    if not letters:
+        return None
+    face = letters[0].font
+    return face if face and all(c.font == face for c in letters) else None
+
+
+def _line_kind(ln: Line, m: _TextMeasure, prev_line: Line | None, current_kind: str | None) -> str:
+    """What a line of text is, by itself and the lines around it: a caption, a heading, a list
+    item, a footnote or a line of a paragraph. The first rule that holds decides, so the
+    order of the rules is part of them."""
+    b0, ph, mono, next_of, body, pitch, body_font = m.b0, m.ph, m.mono, m.next_of, m.body, m.pitch, m.body_font
+    body_lines, lowest_body, column_right, text_left = m.body_lines, m.lowest_body, m.column_right, m.text_left
+    in_box = any(_center_in(tb, ln.box) for tb in m.text_boxes)
+    # a numbered line low on the page with only notes or the folio under it is a
+    # note ("24 https://etcd.io/" over "25 https://consul.io/"), not a label over
+    # its text ("3. 데이터의 품질과 흐름 관리" over a body line)
+    nxt_ = next_of.get(id(ln))
+    low_note = (bool(_FOOTNOTE_START.match(ln.text)) and ln.box[3] < b0 + 0.2 * ph
+                and (nxt_ is None or nxt_.baseline > ln.baseline or bool(_FOOTNOTE_START.match(nxt_.text))
+                     or _print_size(nxt_) <= 0.88 * body or nxt_.box[3] < b0 + 0.07 * ph))
+    if (cm := _CAPTION.match(ln.text)) and not _CAPTION_IN_TEXT.match(ln.text, cm.end()):
+        kind = "caption"
+    elif (_CAPTION_UNNUMBERED.match(ln.text) and len(ln.text) <= 40 and not _SENTENCE_END.search(ln.text)
+          and ln.chars[0].font and _BOLD_NAME.search(ln.chars[0].font)):
+        kind = "caption"
+    elif _print_size(ln) >= 1.2 * body and len(ln.text) <= 80 and not _STATEMENT_END.search(ln.text):
+        # by its Hangul or kana when it has some: inline code in a face with tall
+        # glyph boxes ("json, toml, yaml") does not make a body line a heading
+        kind = "heading"
+    elif (len(ln.text) <= 40 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
+          and not _BULLET.match(ln.text) and not mono[id(ln)]
+          and ln.box[2] < column_right - 3 * ln.size
+          # "땅콩죽 154", "될 수 있다34", "쌀 2홉", "손에는,", a URL or an e-mail address
+          and not re.search(r"\d\s*$|(^|\s)[\d½¼¾⅓⅔]\S*\s*$|[,，、]\s*$|://|@", ln.text)
+          and not _FOOTNOTE_START.match(ln.text) and not ln.text.startswith(("#", "//", "/*", "{", "}", "$", "<"))
+          and (nxt := next_of.get(id(ln))) is not None and not mono[id(nxt)] and len(nxt.text) >= 8
+          and ln.size >= 1.1 * nxt.size and ln.baseline - nxt.baseline <= 2.5 * pitch
+          and not _CAPTION.match(nxt.text)
+          and (nn := next_of.get(id(nxt))) is not None and abs(nn.x0 - nxt.x0) <= 1.5 * nxt.size
+          and abs(nn.size - nxt.size) <= 0.05 * nxt.size):
+        # the title of an aside box: a short line larger than the box text right
+        # under it (two lines or more of it), though not larger than the page's
+        # body text, which box text is set smaller than ("LangChain과 LangGraph v1
+        # 릴리스" over the column's text); table-of-contents rows end in a number
+        kind = "heading"
+    elif (_ENUM.match(ln.text) and len(ln.text) <= 60 and not _SENTENCE_END.search(ln.text) and not mono[id(ln)]
+          and ln.chars[-1].font == ln.chars[0].font and ln.box[2] < column_right - 3 * ln.size
+          and (nxt := next_of.get(id(ln))) is not None and not mono[id(nxt)] and len(nxt.text) >= 8
+          and nxt.chars[0].font != ln.chars[0].font and ln.size >= 1.1 * nxt.size
+          and abs(nxt.x0 - ln.x0) <= 1.5 * ln.size and ln.baseline - nxt.baseline <= 2.5 * pitch
+          and not _CAPTION.match(nxt.text)):
+        # a numbered step title in a panel, larger and in another face than the text
+        # under it ("① EKS 클러스터의 OpenID Connect 공급자 기능을 활성화하고 IAM과
+        # 연결" over 9.4pt panel text, BK-B; ADR-063): not the first line of a paragraph
+        kind = "heading"
+    elif _CHAPTER_TITLE.match(ln.text) and len(ln.text) <= 50 and not _SENTENCE_END.search(ln.text):
+        kind = "heading"  # "第9章 Nuxtの開発環境を構築する" in body size (F-29)
+    elif (_SECTION_HEAD.match(ln.text) and not _SENTENCE_END.search(ln.text) and not mono[id(ln)]
+          and ((len(ln.text) <= 40 and (prev_line is None or prev_line.baseline - ln.baseline > 1.3 * pitch))
+               or (len(ln.text) <= 80 and current_kind == "heading" and prev_line is not None
+                   and abs(prev_line.size - ln.size) <= 0.03 * ln.size and prev_line.chars[0].font == ln.chars[0].font))):
+        # "2.2.2 プロジェクトの生成": a numbered section title set apart from the text,
+        # even when its size and font tell nothing (F-29); or right under a title set
+        # like it (a chapter's list of its sections: "3.1 …" / "3.2 …" / "3.3 …")
+        kind = "heading"
+    elif (len(ln.text) <= 20 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
+          and ln.box[2] < column_right - 3 * ln.size and sum(ch.isalpha() for ch in ln.text) >= 2
+          and not _FOLIO_ONLY.match(ln.text) and not ln.text.startswith(("#", "//", "{", "}", "$", "<", "-", "*"))
+          and not low_note
+          and not (next_of.get(id(ln)) is not None and mono[id(next_of[id(ln)])])
+          and not _BULLET.match(ln.text) and not mono[id(ln)] and ln.x0 <= text_left + 1.5 * ln.size
+          and (prev_line is None or prev_line.baseline - ln.baseline > 1.3 * pitch)
+          and next_of.get(id(ln)) is not None and len(next_of[id(ln)].text) >= 8
+          and ln.baseline - next_of[id(ln)].baseline <= 2.5 * pitch):
+        # a short label on its own line before the text ("◇概要" with the mark drawn
+        # as a picture): a sub-heading (F-30)
+        kind = "heading"
+    elif _BULLET.match(ln.text):
+        kind = "list"
+    elif (len(ln.text) <= 20 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
+          and not mono[id(ln)] and all(c.font and _BOLD_NAME.search(c.font) for c in ln.chars)
+          and not _BOLD_NAME.search(body_font or "")
+          and (nxt := next_of.get(id(ln))) is not None
+          and (len(nxt.text) >= 8 or (nn := next_of.get(id(nxt))) is None
+               or (abs(nn.x0 - nxt.x0) <= 1 and nn.chars[0].font == nxt.chars[-1].font)
+               # one short value between two labels ("대체 식재료" / "실파 ▶ 부추" / "요리 팁")
+               or (abs(nn.x0 - ln.x0) <= 1 and nn.chars[0].font == ln.chars[0].font
+                   and all(c.font == ln.chars[0].font for c in nn.chars)))
+          and nxt.chars[0].font != ln.chars[-1].font and ln.x0 <= nxt.x0 + 1.5 * ln.size
+          and (prev_line is None or prev_line.chars[-1].font != ln.chars[0].font)):
+        # a short line wholly in a bold face between lines of other fonts: a
+        # sub-heading in body size ("데커레이터" in a column box)
+        kind = "heading"
+    elif (len(ln.text) <= 40 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
+          and not mono[id(ln)] and not low_note and sum(ch.isalpha() for ch in ln.text) >= 2
+          and not _FOLIO_ONLY.match(ln.text) and not ln.text.startswith(("#", "//", "/*", "{", "}", "$", "<", "-", "*"))
+          and not re.search(r"\d\s*$|[,，、:：]\s*$|://|@", ln.text)
+          and (face := _own_face(ln)) is not None and face != body_font
+          and ln.box[2] < column_right - 3 * ln.size
+          and prev_line is not None and 1.3 * pitch < prev_line.baseline - ln.baseline
+          and (nxt := next_of.get(id(ln))) is not None and not mono[id(nxt)] and len(nxt.text) >= 20
+          and all(c.font != face for c in nxt.chars if c.ch.isalnum())
+          and 0 < ln.baseline - nxt.baseline <= 2.5 * pitch and ln.baseline - nxt.baseline < prev_line.baseline - ln.baseline + 0.1 * pitch
+          and ln.size >= nxt.size - 0.05 * nxt.size and abs(ln.x0 - nxt.x0) <= 1.5 * ln.size
+          and not _CAPTION.match(nxt.text)):
+        # a short line wholly in a face of its own, set apart from the text over it and
+        # close over the text it heads, which has none of that face: a sub-heading in
+        # body size, whatever its face is called ("Identifying Binary Files" in a bold
+        # serif, a case title in a subset face without a name)
+        kind = "heading"
+    elif (ln.size >= 1.05 * body and len(ln.text) <= 40 and ln.chars[0].font != body_font
+          and ln.chars[-1].font == ln.chars[0].font
+          and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text) and not mono[id(ln)]):
+        # a sub-heading set slightly larger in its own font ("구현", F-25)
+        kind = "heading"
+    elif in_box:
+        kind = "paragraph"
+    elif _print_size(ln) <= 0.88 * body and (ln.baseline < lowest_body or (not body_lines and ln.box[3] < b0 + 0.3 * ph)):
+        # small text below every body-size line is the footnote area, however tall (F-26)
+        kind = "footnote"
+    elif ln.box[3] < b0 + 0.2 * ph and (
+            (_FOOTNOTE_START.match(ln.text) and prev_line is not None and prev_line.baseline - ln.baseline > 1.8 * pitch)
+            or current_kind == "footnote"):
+        # body-size footnotes: numbered, low on the page, set apart from the text (F-25)
+        kind = "footnote"
+    else:
+        kind = "paragraph"
+    return kind
+
+
+def _text_blocks(s: _PageWork) -> None:
+    """The text no stage took: artifacts, captions, headings, lists, footnotes, paragraphs."""
+    b0, t0, ph, remaining, regions = s.b0, s.t0, s.ph, s.remaining, s.regions
+    if not remaining:
+        return
+    m = _text_measure(s)
+    body, pitch, pitch_of, column_right = m.body, m.pitch, m.pitch_of, m.column_right
+    block: list[Line] = []
+
+    level = [0]
+    line_items: list[Region] = []
+
+    def close_block(kind="paragraph"):
+        if kind == "paragraph" and _ragged_list(block):
+            # one item per line (an ingredient list): each line is its own paragraph
+            rows: list[list[Line]] = []
+            for ln in block:
+                if rows and abs(rows[-1][-1].baseline - ln.baseline) <= 0.3 * ln.size:
+                    rows[-1].append(ln)
+                else:
+                    rows.append([ln])
             block.clear()
-            level[0] = 0
+            for row in rows:
+                block.extend(row)
+                close_block("list_line")
+            return
+        item = kind == "list_line"
+        if item:
+            kind = "paragraph"
+        if block:
+            bx = (min(ln.box[0] for ln in block), min(ln.box[1] for ln in block), max(ln.box[2] for ln in block), max(ln.box[3] for ln in block))
+            regions.append(Region(kind, bx, list(block), {"level": level[0]} if level[0] else {}))
+            if item:
+                line_items.append(regions[-1])
+        block.clear()
+        level[0] = 0
 
-        current_kind = None
-        prev_line = None
-        next_of = {id(x): y for x, y in zip(remaining, remaining[1:])}
-        text_left = min(x.x0 for x in remaining)
-        # a header bar near the top: short items on one baseline far apart
-        # ("제 5 장 | 간단한 미분 계산해보기 ... 접선의 기울기")
-        bar = set()
+    current_kind = None
+    prev_line = None
+    bar = _page_furniture(remaining, b0, ph)
+    for ln in remaining:
+        top_zone = ln.box[1] > t0 - 0.06 * ph or id(ln) in bar
+        bottom_zone = ln.box[3] < b0 + 0.07 * ph or (ln.box[3] < b0 + 0.12 * ph and bool(_FOLIO_ONLY.match(ln.text)))
+        if (top_zone or bottom_zone) and len(ln.text) <= 60:
+            close_block(current_kind or "paragraph")
+            current_kind = None
+            regions.append(Region("page_artifact", ln.box, [ln]))
+            continue
+        kind = _line_kind(ln, m, prev_line, current_kind)
+        # A one-line bullet item that stops well short of the column in its own font is a
+        # label ("• 목적지(Destination)"); the indented lines under it are its description.
+        label_item = (bool(block) and len(block) == 1 and current_kind == "list" and kind == "paragraph"
+                      and block[0].chars[-1].font != ln.chars[0].font
+                      and block[0].box[2] < column_right - 4 * block[0].size)
+        # Small print low on the page is read as a footnote: under a bullet item in the
+        # same size it is the item's wrapped line all the same.
+        wrapped_small = (kind == "footnote" and bool(block) and not _FOOTNOTE_START.match(ln.text)
+                         and abs(ln.size - block[-1].size) <= 0.05 * ln.size)
+        hanging = (bool(block) and current_kind == "list" and (kind == "paragraph" or wrapped_small) and not label_item
+                   and ln.x0 > block[0].x0 + 0.5 * ln.size and block[-1].baseline - ln.baseline <= 1.45 * pitch)
+        if hanging:
+            # a wrapped line of a bullet item, indented under its text (F-21)
+            kind, new_item = "list", False
+        else:
+            new_item = (kind in ("list", "caption") or kind != current_kind or bool(_ENUM.match(ln.text))
+                    or (kind == "heading" and bool(_SECTION_HEAD.match(ln.text)))
+                    or (kind == "footnote" and bool(_FOOTNOTE_START.match(ln.text))
+                        and not (block and ln.x0 > min(x.x0 for x in block) + 0.5 * ln.size)))
+        # A one-line bullet item in its own font, with the next line not indented under
+        # it, is a run-in title ("￭ 웹 서버 소프트웨어"): the description is its own paragraph.
+        if (not hanging and block and len(block) == 1 and current_kind == "list" and kind == "paragraph"
+                and block[0].chars[-1].font != ln.chars[0].font):
+            new_item = True
+        same_line = bool(block) and abs(ln.baseline - block[-1].baseline) <= 0.3 * ln.size and ln.x0 > block[-1].box[2] - 1
+        if same_line:  # one visual line split by the text layer (e.g. at a superscript)
+            new_item = False
+        lp = pitch_of.get(round(ln.size * 2) / 2) or max(pitch_of.get(round(body * 2) / 2, pitch) if ln.size > 0.8 * body else pitch,
+                                                        1.5 * ln.size)
+        gap_break = not same_line and bool(block) and (
+            block[-1].baseline - ln.baseline > 1.45 * lp
+            or ln.baseline > block[-1].baseline + 0.5 * ln.size
+            # a short line ending a sentence closes the paragraph even when paragraph
+            # spacing is tight (F-25)
+            or (kind == "paragraph" and current_kind == "paragraph" and _SENTENCE_END.search(block[-1].text)
+                and block[-1].box[2] < column_right - 2 * block[-1].size)
+            # paragraphs set apart by a few points more than the line pitch: a justified
+            # last line reaches the margin, so only the spacing shows the break (model
+            # review of KO-GO: 1.2 to 1.4 pitches, under the 1.45 above)
+            or (kind == "paragraph" and current_kind == "paragraph" and _FULL_STOP.search(block[-1].text)
+                and block[-1].baseline - ln.baseline > lp + 0.35 * ln.size)
+            # first-line indent; not for the hanging indent under "①"/"￭" items
+            # (only after a line that ends a sentence or stops short: a full line cut
+            # mid-sentence continues whatever the next line's indent, F-28)
+            or (kind == "paragraph" and ln.x0 - min(x.x0 for x in block) > 0.8 * ln.size
+                and not (_ENUM.match(block[0].text) or _BULLET.match(block[0].text))
+                and (_SENTENCE_END.search(block[-1].text) or block[-1].box[2] < column_right - 2 * block[-1].size))
+        )
+        desc = label_item and ln.x0 > block[0].x0 + 0.5 * ln.size
+        if block and (new_item or gap_break):
+            close_block(current_kind or "paragraph")
+        if not block:
+            level[0] = 1 if desc else 0  # description under a bullet label (F-28)
+        block.append(ln)
+        current_kind = kind
+        prev_line = ln
+    close_block(current_kind or "paragraph")
+    if line_items:
+        regions = _split_like_items(regions, line_items)
+    s.regions = regions
 
-        def in_column(x: Line) -> bool:  # a line of a text column, not a lone header item
-            return any(o is not x and abs(o.x0 - x.x0) <= 2 and 0 < abs(x.baseline - o.baseline) <= 1.8 * x.size
-                       for o in remaining)
 
-        # vertical writing (a thumb index down the margin): upright glyphs stacked one
-        # or two to a line at the same x; short labels beside the stack go with it
-        tiny = sorted((ln for ln in remaining if len(ln.text.strip()) <= 3), key=lambda x: -x.baseline)
-        stacks: list[list[Line]] = []
-        for ln in tiny:
-            st = next((g for g in stacks if abs(g[-1].x0 - ln.x0) <= 3 and 0 < g[-1].baseline - ln.baseline <= 2 * ln.size), None)
-            if st:
-                st.append(ln)
-            else:
-                stacks.append([ln])
-        stacks = [g for g in stacks if len(g) >= 4]
-        stacked = {id(x) for g in stacks for x in g}
-        for a in remaining:
-            for b_ in remaining:
-                # a glyph of a vertical thumb index is no header item: a formula fragment
-                # level with it is not page furniture ("nxn-1" beside "【")
-                if (a is not b_ and abs(a.baseline - b_.baseline) <= 1 and len(a.text) <= 25 and len(b_.text) <= 25
-                        and b_.x0 - a.box[2] >= 4 * min(a.size, b_.size) and a.box[1] > b0 + 0.75 * ph
-                        and not (in_column(a) or in_column(b_)) and id(a) not in stacked and id(b_) not in stacked):
-                    bar.update((id(a), id(b_)))
-        if stacks:
-            edge = min(x.x0 for g in stacks for x in g) - 3
-            # only in a margin: no longer line runs into the stack
-            if not any(len(x.text) > 6 and x.x0 < edge < x.box[2] for x in remaining):
-                for g in stacks:
-                    bar.update(id(x) for x in g)
-                bar.update(id(x) for x in remaining if x.x0 >= edge and len(x.text.strip()) <= 6)
-        for ln in remaining:
-            in_box = any(_center_in(tb, ln.box) for tb in text_boxes)
-            top_zone = ln.box[1] > t0 - 0.06 * ph or id(ln) in bar
-            bottom_zone = ln.box[3] < b0 + 0.07 * ph or (ln.box[3] < b0 + 0.12 * ph and bool(_FOLIO_ONLY.match(ln.text)))
-            if (top_zone or bottom_zone) and len(ln.text) <= 60:
-                close_block(current_kind or "paragraph")
-                current_kind = None
-                regions.append(Region("page_artifact", ln.box, [ln]))
-                continue
-            # a numbered line low on the page with only notes or the folio under it is a
-            # note ("24 https://etcd.io/" over "25 https://consul.io/"), not a label over
-            # its text ("3. 데이터의 품질과 흐름 관리" over a body line)
-            nxt_ = next_of.get(id(ln))
-            low_note = (bool(_FOOTNOTE_START.match(ln.text)) and ln.box[3] < b0 + 0.2 * ph
-                        and (nxt_ is None or nxt_.baseline > ln.baseline or bool(_FOOTNOTE_START.match(nxt_.text))
-                             or _print_size(nxt_) <= 0.88 * body or nxt_.box[3] < b0 + 0.07 * ph))
-            if (cm := _CAPTION.match(ln.text)) and not _CAPTION_IN_TEXT.match(ln.text, cm.end()):
-                kind = "caption"
-            elif (_CAPTION_UNNUMBERED.match(ln.text) and len(ln.text) <= 40 and not _SENTENCE_END.search(ln.text)
-                  and ln.chars[0].font and _BOLD_NAME.search(ln.chars[0].font)):
-                kind = "caption"
-            elif _print_size(ln) >= 1.2 * body and len(ln.text) <= 80 and not _STATEMENT_END.search(ln.text):
-                # by its Hangul or kana when it has some: inline code in a face with tall
-                # glyph boxes ("json, toml, yaml") does not make a body line a heading
-                kind = "heading"
-            elif (len(ln.text) <= 40 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
-                  and not _BULLET.match(ln.text) and not mono[id(ln)]
-                  and ln.box[2] < column_right - 3 * ln.size
-                  # "땅콩죽 154", "될 수 있다34", "쌀 2홉", "손에는,", a URL or an e-mail address
-                  and not re.search(r"\d\s*$|(^|\s)[\d½¼¾⅓⅔]\S*\s*$|[,，、]\s*$|://|@", ln.text)
-                  and not _FOOTNOTE_START.match(ln.text) and not ln.text.startswith(("#", "//", "/*", "{", "}", "$", "<"))
-                  and (nxt := next_of.get(id(ln))) is not None and not mono[id(nxt)] and len(nxt.text) >= 8
-                  and ln.size >= 1.1 * nxt.size and ln.baseline - nxt.baseline <= 2.5 * pitch
-                  and not _CAPTION.match(nxt.text)
-                  and (nn := next_of.get(id(nxt))) is not None and abs(nn.x0 - nxt.x0) <= 1.5 * nxt.size
-                  and abs(nn.size - nxt.size) <= 0.05 * nxt.size):
-                # the title of an aside box: a short line larger than the box text right
-                # under it (two lines or more of it), though not larger than the page's
-                # body text, which box text is set smaller than ("LangChain과 LangGraph v1
-                # 릴리스" over the column's text); table-of-contents rows end in a number
-                kind = "heading"
-            elif (_ENUM.match(ln.text) and len(ln.text) <= 60 and not _SENTENCE_END.search(ln.text) and not mono[id(ln)]
-                  and ln.chars[-1].font == ln.chars[0].font and ln.box[2] < column_right - 3 * ln.size
-                  and (nxt := next_of.get(id(ln))) is not None and not mono[id(nxt)] and len(nxt.text) >= 8
-                  and nxt.chars[0].font != ln.chars[0].font and ln.size >= 1.1 * nxt.size
-                  and abs(nxt.x0 - ln.x0) <= 1.5 * ln.size and ln.baseline - nxt.baseline <= 2.5 * pitch
-                  and not _CAPTION.match(nxt.text)):
-                # a numbered step title in a panel, larger and in another face than the text
-                # under it ("① EKS 클러스터의 OpenID Connect 공급자 기능을 활성화하고 IAM과
-                # 연결" over 9.4pt panel text, BK-B; ADR-063): not the first line of a paragraph
-                kind = "heading"
-            elif _CHAPTER_TITLE.match(ln.text) and len(ln.text) <= 50 and not _SENTENCE_END.search(ln.text):
-                kind = "heading"  # "第9章 Nuxtの開発環境を構築する" in body size (F-29)
-            elif (_SECTION_HEAD.match(ln.text) and len(ln.text) <= 40 and not _SENTENCE_END.search(ln.text)
-                  and not mono[id(ln)] and (prev_line is None or prev_line.baseline - ln.baseline > 1.3 * pitch)):
-                # "2.2.2 プロジェクトの生成": a numbered section title set apart from the text,
-                # even when its size and font tell nothing (F-29)
-                kind = "heading"
-            elif (len(ln.text) <= 20 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
-                  and ln.box[2] < column_right - 3 * ln.size and sum(ch.isalpha() for ch in ln.text) >= 2
-                  and not _FOLIO_ONLY.match(ln.text) and not ln.text.startswith(("#", "//", "{", "}", "$", "<", "-", "*"))
-                  and not low_note
-                  and not (next_of.get(id(ln)) is not None and mono[id(next_of[id(ln)])])
-                  and not _BULLET.match(ln.text) and not mono[id(ln)] and ln.x0 <= text_left + 1.5 * ln.size
-                  and (prev_line is None or prev_line.baseline - ln.baseline > 1.3 * pitch)
-                  and next_of.get(id(ln)) is not None and len(next_of[id(ln)].text) >= 8
-                  and ln.baseline - next_of[id(ln)].baseline <= 2.5 * pitch):
-                # a short label on its own line before the text ("◇概要" with the mark drawn
-                # as a picture): a sub-heading (F-30)
-                kind = "heading"
-            elif _BULLET.match(ln.text):
-                kind = "list"
-            elif (len(ln.text) <= 20 and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text)
-                  and not mono[id(ln)] and all(c.font and _BOLD_NAME.search(c.font) for c in ln.chars)
-                  and not _BOLD_NAME.search(body_font or "")
-                  and (nxt := next_of.get(id(ln))) is not None
-                  and (len(nxt.text) >= 8 or (nn := next_of.get(id(nxt))) is None
-                       or (abs(nn.x0 - nxt.x0) <= 1 and nn.chars[0].font == nxt.chars[-1].font)
-                       # one short value between two labels ("대체 식재료" / "실파 ▶ 부추" / "요리 팁")
-                       or (abs(nn.x0 - ln.x0) <= 1 and nn.chars[0].font == ln.chars[0].font
-                           and all(c.font == ln.chars[0].font for c in nn.chars)))
-                  and nxt.chars[0].font != ln.chars[-1].font and ln.x0 <= nxt.x0 + 1.5 * ln.size
-                  and (prev_line is None or prev_line.chars[-1].font != ln.chars[0].font)):
-                # a short line wholly in a bold face between lines of other fonts: a
-                # sub-heading in body size ("데커레이터" in a column box)
-                kind = "heading"
-            elif (ln.size >= 1.05 * body and len(ln.text) <= 40 and ln.chars[0].font != body_font
-                  and ln.chars[-1].font == ln.chars[0].font
-                  and not _SENTENCE_END.search(ln.text) and not _ENUM.match(ln.text) and not mono[id(ln)]):
-                # a sub-heading set slightly larger in its own font ("구현", F-25)
-                kind = "heading"
-            elif in_box:
-                kind = "paragraph"
-            elif _print_size(ln) <= 0.88 * body and (ln.baseline < lowest_body or (not body_lines and ln.box[3] < b0 + 0.3 * ph)):
-                # small text below every body-size line is the footnote area, however tall (F-26)
-                kind = "footnote"
-            elif ln.box[3] < b0 + 0.2 * ph and (
-                    (_FOOTNOTE_START.match(ln.text) and prev_line is not None and prev_line.baseline - ln.baseline > 1.8 * pitch)
-                    or current_kind == "footnote"):
-                # body-size footnotes: numbered, low on the page, set apart from the text (F-25)
-                kind = "footnote"
-            else:
-                kind = "paragraph"
-            # A one-line bullet item that stops well short of the column in its own font is a
-            # label ("• 목적지(Destination)"); the indented lines under it are its description.
-            label_item = (bool(block) and len(block) == 1 and current_kind == "list" and kind == "paragraph"
-                          and block[0].chars[-1].font != ln.chars[0].font
-                          and block[0].box[2] < column_right - 4 * block[0].size)
-            hanging = (bool(block) and current_kind == "list" and kind == "paragraph" and not label_item
-                       and ln.x0 > block[0].x0 + 0.5 * ln.size and block[-1].baseline - ln.baseline <= 1.45 * pitch)
-            if hanging:
-                # a wrapped line of a bullet item, indented under its text (F-21)
-                kind, new_item = "list", False
-            else:
-                new_item = (kind in ("list", "caption") or kind != current_kind or bool(_ENUM.match(ln.text))
-                        or (kind == "footnote" and bool(_FOOTNOTE_START.match(ln.text))
-                            and not (block and ln.x0 > min(x.x0 for x in block) + 0.5 * ln.size)))
-            # A one-line bullet item in its own font, with the next line not indented under
-            # it, is a run-in title ("￭ 웹 서버 소프트웨어"): the description is its own paragraph.
-            if (not hanging and block and len(block) == 1 and current_kind == "list" and kind == "paragraph"
-                    and block[0].chars[-1].font != ln.chars[0].font):
-                new_item = True
-            same_line = bool(block) and abs(ln.baseline - block[-1].baseline) <= 0.3 * ln.size and ln.x0 > block[-1].box[2] - 1
-            if same_line:  # one visual line split by the text layer (e.g. at a superscript)
-                new_item = False
-            lp = pitch_of.get(round(ln.size * 2) / 2) or max(pitch_of.get(round(body * 2) / 2, pitch) if ln.size > 0.8 * body else pitch,
-                                                            1.5 * ln.size)
-            gap_break = not same_line and bool(block) and (
-                block[-1].baseline - ln.baseline > 1.45 * lp
-                or ln.baseline > block[-1].baseline + 0.5 * ln.size
-                # a short line ending a sentence closes the paragraph even when paragraph
-                # spacing is tight (F-25)
-                or (kind == "paragraph" and current_kind == "paragraph" and _SENTENCE_END.search(block[-1].text)
-                    and block[-1].box[2] < column_right - 2 * block[-1].size)
-                # paragraphs set apart by a few points more than the line pitch: a justified
-                # last line reaches the margin, so only the spacing shows the break (model
-                # review of KO-GO: 1.2 to 1.4 pitches, under the 1.45 above)
-                or (kind == "paragraph" and current_kind == "paragraph" and _FULL_STOP.search(block[-1].text)
-                    and block[-1].baseline - ln.baseline > lp + 0.35 * ln.size)
-                # first-line indent; not for the hanging indent under "①"/"￭" items
-                # (only after a line that ends a sentence or stops short: a full line cut
-                # mid-sentence continues whatever the next line's indent, F-28)
-                or (kind == "paragraph" and ln.x0 - min(x.x0 for x in block) > 0.8 * ln.size
-                    and not (_ENUM.match(block[0].text) or _BULLET.match(block[0].text))
-                    and (_SENTENCE_END.search(block[-1].text) or block[-1].box[2] < column_right - 2 * block[-1].size))
-            )
-            desc = label_item and ln.x0 > block[0].x0 + 0.5 * ln.size
-            if block and (new_item or gap_break):
-                close_block(current_kind or "paragraph")
-            if not block:
-                level[0] = 1 if desc else 0  # description under a bullet label (F-28)
-            block.append(ln)
-            current_kind = kind
-            prev_line = ln
-        close_block(current_kind or "paragraph")
-        if line_items:
-            regions = _split_like_items(regions, line_items)
+def _listing_rules(s: _PageWork) -> None:
+    """A rule right over a listing opens it and one right under closes it (ADR-111)."""
+    pw, regions, drawn_rules = s.pw, s.regions, s.drawn_rules
     # a rule right over a listing opens it and one right under closes it: the listing
     # does not come from the page before or run on to the next (ADR-111)
     for rg in regions:
@@ -2058,7 +2606,25 @@ def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, bod
         box = rg.extra.get("container")
         if box is not None and "command_box" not in rg.extra:  # a command box is held by its rules
             rg.extra["boxed"] = (max(0.0, box[3] - t), max(0.0, b - box[1]))
-    return regions
+
+
+def _classify_page(page, lines: list[Line], issues: list[dict], pindex: int, body_hint: float | None = None,
+                   scan_pictures: list[tuple] | None = None, scan_rules: tuple[list, list] | None = None,
+                   asides: list | None = None) -> list[Region]:
+    """The regions of one page. The stages run in this order, and each reads what the ones
+    before left in ``remaining``: code first, then tables, figures and formulas, then text."""
+    s = _page_work(page, lines, issues, pindex, body_hint, scan_pictures, scan_rules, asides)
+    _command_boxes_as_code(s)
+    _code_boxes(s)
+    _code_runs(s)
+    _aside_boxes(s)
+    _rects_to_paths(s)
+    _ruled_tables(s)
+    _figures(s)
+    _formulas(s)
+    _text_blocks(s)
+    _listing_rules(s)
+    return s.regions
 
 
 def _split_like_items(regions: list[Region], items: list[Region]) -> list[Region]:
@@ -2763,12 +3329,61 @@ def _url_broken(out: str, t: str) -> bool:
     return "/" in token or (out[-1] in "./" and "." in token)
 
 
-def _text_of(lines: list[Line]) -> str:
+# a line that begins with a particle goes on the word before it ("탄소섬유" / "를 넣어")
+_PARTICLE_START = re.compile(r"[은는가을를의에로와과]\s")
+_PARTICLES = "은는이가을를의에로와과도만"
+
+
+def _set_short(lines: list[Line], heading: bool) -> set[int]:
+    """The lines that do not fill their measure, so that the break after them is
+    between words and not inside one ("패턴 1 이벤트 사이트" / "패턴 2 기업 웹사이트"):
+
+    - the lines of a block whose lines end at many different places (set ragged, or
+      one entry to a line), but for those that reach its right edge; every line of a
+      block whose lines begin at many different places and end at one (set to the
+      right), or are centred;
+    - a first line that stops well short of the second (a title over its text), and a
+      line shorter than both the line over it and the line under it;
+    - in a heading, a line that begins right of the others.
+
+    Text that runs round a picture has lines of two widths and is none of these: its
+    lines are full. A first line may be indented and the lines under a bullet share a
+    left edge of their own, so where one line begins tells nothing in running text."""
+    rows = [ln for k, ln in enumerate(lines) if k == 0 or abs(ln.baseline - lines[k - 1].baseline) > 0.3 * ln.size]
+    if len(rows) < 2:
+        return set()
+    size = max(ln.size for ln in rows)
+    right, left = max(ln.box[2] for ln in rows), min(ln.x0 for ln in rows)
+
+    def many(values: list[float]) -> bool:
+        return len({round(v / size) for v in values}) >= max(3, 0.6 * len(values))
+
+    ragged = many([ln.box[2] for ln in rows[:-1]])
+    to_right = many([ln.x0 for ln in rows]) and all(right - ln.box[2] <= 0.5 * size for ln in rows)
+    mid = [(ln.x0 + ln.box[2]) / 2 for ln in rows]
+    centred = max(ln.x0 for ln in rows) - left > 2.5 * size and max(mid) - min(mid) <= 0.5 * size
+    if to_right or centred:
+        return {id(ln) for ln in lines}
+    if ragged:  # a line that reaches the edge is full all the same, and may end inside a word
+        return {id(ln) for ln in lines if right - ln.box[2] > size}
+    out = set()
+    for k, ln in enumerate(rows[:-1]):
+        gap = 2.5 * ln.size
+        if (ln.box[2] < rows[k + 1].box[2] - gap and (k == 0 or ln.box[2] < rows[k - 1].box[2] - gap)) or (
+                heading and ln.x0 - left > 0.5 * ln.size):
+            out.add(id(ln))
+    return out
+
+
+def _text_of(lines: list[Line], heading: bool = False) -> str:
     """Join lines. The text layer keeps a trailing space where the source broke the
     line between words ("주석으로 " / "인식된다") and none inside a word ("소프트웨어" /
-    "이기"); without that hint CJK joins without a space and Latin with one (F-25).
+    "이기"); without that hint CJK joins without a space and Latin with one (F-25),
+    except after a Korean line that does not fill its measure (``_set_short``).
     A trailing space of the last line is kept for joining across pages."""
     out = ""
+    short = _set_short(lines, heading)
+    hinted = any(ln.raw[-1:].isspace() for ln in lines[:-1])  # the text layer says where a line ends at a word
     for a, b_ in zip([None] + lines, lines):
         t = _line_text(b_)
         if a is not None and out.endswith(")") and t.startswith("(") and _raised_end(a) and _raised_start(b_):
@@ -2788,6 +3403,19 @@ def _text_of(lines: list[Line]) -> str:
                 out += " "
             elif not ((_wide(prev) if prev else False) or (_wide(t[:1]) if t else False)):
                 out += " "
+            elif prev and "가" <= t[:1] <= "힣" and (prev in ".,!?;:" or (prev in ")]" and not _PARTICLE_START.match(t)
+                                                                       and t[:1] not in _PARTICLES)):
+                out += " "  # no word goes on past a full stop or a comma ("등장했다." / "컴퓨터")
+            elif "가" <= prev <= "힣" and t[:1] in "‘“[":
+                out += " "  # a quotation or a button name opens a new word ("같이" / "‘네트워크’")
+            elif not hinted and "가" <= prev <= "힣" and t[:1].isascii() and t[:1].isalnum() and not (prev == "제" and t[:1].isdigit()):
+                out += " "  # the text layer marks no line end in this block: a figure or a Latin word starts a word
+            elif not hinted and prev.isascii() and prev.isalpha() and "가" <= t[:1] <= "힣" and t[:1] not in _PARTICLES:
+                out += " "  # ... and so does Hangul after a Latin word, unless it is its particle ("AWS" / "에서")
+            elif "가" <= t[:1] <= "힣" and not (prev.isalnum() and _PARTICLE_START.match(t)) and (id(a) in short or (
+                    "가" <= prev <= "힣" and a.chars and b_.chars
+                    and abs(a.chars[-1].size - b_.chars[0].size) > 0.03 * b_.chars[0].size)):
+                out += " "  # a short line, or Hangul in another size: not inside one word
             elif "가" <= prev <= "힣" and a.size >= 24 and b_.size >= 24:
                 # display type (a cover or title page): each line break is deliberate
                 # ("…설계와 운영" / "실무 가이드"), a word boundary
@@ -2918,13 +3546,29 @@ def _to_block(rg: Region, ids: dict, pi: int, m) -> dict:
         base.update({
             "provenance": _provenance(["render_crop"]),
             "content": {"asset_id": f"{bid}-img", "origin": rg.extra["origin"], "alt": labels,
-                        **({"without_text": True} if rg.extra.get("without_text") else {})},
+                        **({"without_text": True} if rg.extra.get("without_text") else {}),
+                        **({"split_x": [round(bbox_to_canonical(m, (x, rg.box[1], x, rg.box[3]))[0], 2) for x in rg.extra["split_x"]]}
+                           if rg.extra.get("split_x") else {})},
         })
     else:
-        content = {"text": (rg.kind == "heading" and _opener_text(rg.lines)) or _text_of(rg.lines)}
+        content = {"text": (rg.kind == "heading" and _opener_text(rg.lines)) or _text_of(rg.lines, rg.kind == "heading")}
         if rg.extra.get("level"):
             content["level"] = rg.extra["level"]
         if rg.kind == "caption" and rg.extra.get("target") is not None:
             content["target_block_id"] = ids[id(rg.extra["target"])]
+        if rg.kind == "paragraph" and rg.lines:
+            # the size its lines are set in: a paragraph goes on over the page in the same type (ADR-142)
+            # most of its characters, and not those in a code face: its size is often given on
+            # another scale (17.7 in a 13.1 pt paragraph), and a paragraph may be mostly names
+            chars = [ch for ln in rg.lines for ch in ln.chars]
+            plain = [ch for ch in chars if not ch.fixed]
+            # nor the names in another alphabet, where the text is Korean or Japanese
+            native_ = [ch for ch in plain if "\u3040" <= ch.ch <= "\u30ff" or "\uac00" <= ch.ch <= "\ud7a3"]
+            if len(native_) >= 5:
+                plain = native_
+            sizes: dict[float, int] = {}
+            for ch in plain if 5 * len(plain) >= len(chars) else chars:
+                sizes[round(ch.size, 1)] = sizes.get(round(ch.size, 1), 0) + 1
+            content["type_size"] = max(sizes, key=sizes.get)
         base.update({"provenance": _provenance([]), "content": content})
     return base

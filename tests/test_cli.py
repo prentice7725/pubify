@@ -38,7 +38,7 @@ def test_convert_without_out_does_not_overwrite_an_epub_it_did_not_make(syntheti
 
 
 def test_doctor_says_what_is_missing_and_how_to_get_it(tmp_path, monkeypatch, capsys):
-    for env in ("TECHBOOK_DOCLING", "TECHBOOK_EPUBCHECK_JAR", "TECHBOOK_EPUBCHECK", "TECHBOOK_PANDOC", "TECHBOOK_JAVA", "TECHBOOK_ENGINES_DIR"):
+    for env in ("TECHBOOK_DOCLING", "TECHBOOK_EPUBCHECK_JAR", "TECHBOOK_EPUBCHECK", "TECHBOOK_JAVA", "TECHBOOK_ENGINES_DIR"):
         monkeypatch.delenv(env, raising=False)
     monkeypatch.setenv("TECHBOOK_CONFIG", str(tmp_path / "none.json"))
     monkeypatch.setenv("PATH", str(tmp_path))
@@ -46,7 +46,7 @@ def test_doctor_says_what_is_missing_and_how_to_get_it(tmp_path, monkeypatch, ca
     try:
         tools = {t["tool"]: t for t in externals.report()}
         assert not any(t["found"] for t in tools.values())
-        assert "NOT_RUN" in tools["EPUBCheck"]["without"] and tools["Pandoc"]["install"]
+        assert "NOT_RUN" in tools["EPUBCheck"]["without"] and tools["Docling"]["install"] and "Pandoc" not in tools
         assert main(["doctor"]) == 0
         out = capsys.readouterr().out
         assert "missing  EPUBCheck" in out and "(none; optional)" in out

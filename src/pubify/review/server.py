@@ -22,7 +22,6 @@ import json
 import re
 import secrets
 import threading
-import webbrowser
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -337,17 +336,3 @@ def make_server(app: ReviewApp, port: int = 0) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), _handler(app, port_ref))
     port_ref[0] = server.server_address[1]
     return server
-
-
-def serve(app: ReviewApp, port: int = 0, open_browser: bool = True) -> None:
-    server = make_server(app, port)
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"review: {url}  (Ctrl+C to stop)", flush=True)
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()

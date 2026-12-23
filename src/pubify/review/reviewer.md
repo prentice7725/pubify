@@ -16,13 +16,15 @@
 |---|---|---|
 | 고정폭 글꼴의 코드·출력 예제 | 줄바꿈이 사라진 본문 문단 | `set_kind` → `code` |
 | 절·장 제목 | 본문 크기의 일반 문단 | `set_kind` → `heading` |
-| 본문 문장, 찾아보기 항목 | 제목(굵고 큰 글씨) | `set_kind` → `paragraph` |
+| 본문 문장, 찾아보기 항목 | 제목(굵고 큰 글씨) | `set_kind` → `paragraph`. 장 번호와 장 제목(원본에서 크고 굵은 숫자·글자)은 제목이 맞으므로 문단으로 내리지 않는다 |
 | 그림·표·코드 바로 위나 아래의 캡션 | 그림과 떨어진 일반 문단 | `set_kind` → `caption` |
 | 쪽번호, 머리글, 바닥글 | 본문에 끼어든 짧은 문단 | `set_kind` → `page_artifact` |
 | 서로 다른 두 문단 | 한 문단으로 합쳐짐 | `split` (`before_text`에 둘째 문단 첫 20~40자를 `text`에서 그대로 복사) |
+| 제목과 그 아래 본문(또는 본문과 그 뒤 제목) | 한 블록으로 합쳐짐 | `split`에 `first_kind`나 `second_kind`를 붙인다: 나눈 앞 조각, 뒤 조각의 종류(`heading`, `paragraph`, `list`, `caption`, `footnote`, `page_artifact`). 조각의 종류가 원래 블록과 같으면 쓰지 않는다 |
 | 한 문단 | 두 블록으로 쪼개짐(같은 쪽 안) | `merge_next` (앞 블록 id) |
+| 낱말 사이 띄어쓰기 | 붙어 나옴(원본에서 줄이 바뀐 자리: "기업에일임", "된다.예를") | `add_space` (`at`에 띄울 자리를 `|`로 표시한 글자 조각들: `["기업에|일임"]`. 조각은 `text`에서 그대로 복사하고 그 블록 안에서 한 번만 나오게 앞뒤로 넉넉히 잡는다. 원본에서 실제로 띄어 쓴 자리만. 표와 코드에는 쓰지 않는다) |
 | 한 코드 목록(쪽 끝에서 다음 쪽으로 이어짐) | 코드 상자 둘로 나뉨 | `merge_next` (앞 코드 블록 id). 뒤 코드가 새 예제(제목이나 여는 선이 있음)면 손대지 않는다 |
-| 글머리표·번호 목록 | 일반 문단 | `set_kind` → `list` (항목 글자에 "1." 같은 번호가 있으면 번호는 글자로 남고 글머리표는 붙지 않는다) |
+| 글머리표·번호 목록 | 일반 문단 | `set_kind` → `list` (항목 글자에 "1." 같은 번호가 있으면 번호는 글자로 남고 글머리표는 붙지 않는다). 아래에 하위 항목을 거느린 상위 단계 줄(예: "② …" 아래 세 항목)은 원본에서 하위 항목과 같은 모양일 때만 목록으로 바꾼다 |
 | 하나의 그림·표·코드 | 여러 블록으로 흩어짐 | `set_region` (`block_ids`, `region_kind`) |
 | 단을 따라 읽는 순서(2단 찾아보기, 두 단 본문) | 단을 가로질러 섞인 순서 | `reorder` (`block_ids`: 그 쪽에서 순서가 틀린 블록 전부를 원본을 읽는 순서대로) |
 
@@ -59,6 +61,8 @@
   "corrections": [
     {"action": "set_kind", "block_id": "p16-b0002", "kind": "caption", "reason": "원본에서 그림 1 바로 아래 기울임 캡션"},
     {"action": "split", "block_id": "p17-b0003", "before_text": "The next major issue", "reason": "원본은 두 문단"},
+    {"action": "add_space", "block_id": "p21-b0005", "at": ["기업에|일임", "단위|또는"], "reason": "줄 끝에서 띄어쓰기가 빠짐"},
+    {"action": "split", "block_id": "p21-b0002", "before_text": "스티비는 이메일 마케팅", "first_kind": "heading", "reason": "앞부분 '1. 사전 설정'은 소제목"},
     {"action": "merge_next", "block_id": "p18-b0004", "reason": "원본은 한 문단"},
     {"action": "set_region", "block_ids": ["p19-b0002", "p19-b0003"], "region_kind": "figure", "reason": "도표 하나"},
     {"action": "reorder", "block_ids": ["p21-b0001", "p21-b0003", "p21-b0002", "p21-b0004"], "reason": "2단 찾아보기: 왼쪽 단(b0001, b0003)을 다 읽고 오른쪽 단"},

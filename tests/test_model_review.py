@@ -589,7 +589,14 @@ def test_a_reviewer_that_runs_is_ended_with_what_it_started_when_the_review_is_c
         claude.write_text(f'#!/bin/sh\n"{sys.executable}" "{child}" "{beat}"\n', encoding="utf-8")
         claude.chmod(0o755)
     cancel = threading.Event()
-    threading.Timer(1.5, cancel.set).start()
+
+    def cancel_once_it_runs():  # not after a fixed wait: on a busy machine the child starts late
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not (beat.exists() and beat.stat().st_size):
+            time.sleep(0.05)
+        cancel.set()
+
+    threading.Thread(target=cancel_once_it_runs, daemon=True).start()
     began = time.monotonic()
     with pytest.raises(model.ReviewCancelled):
         model.run_reviewer(work, work / "bundle", work / "corrections.json", claude=claude, cancel=cancel)
@@ -636,3 +643,96 @@ def test_the_reviewer_runs_without_command_tools_inside_its_folder(tmp_path, mon
     Reviewer.code, Reviewer.err = 1, "not logged in"
     with pytest.raises(model.ModelReviewError, match="not logged in"):
         model.run_reviewer(work, work / "bundle", work / "corrections.json", claude=Path("claude"))
+
+
+def _title_run_into_text():
+    blk = lambda bid, kind, text: {  # noqa: E731
+        "id": bid, "kind": kind, "source_spans": [{"page_index": 0, "bbox": [50, 100, 400, 120], "order": 0}], "links": {},
+        "qa": {"status": "NOT_EVALUATED", "checks": []}, "provenance": {"engine": "native", "engine_version": "0", "transforms": []},
+        "content": {"text": text}}
+    return {"document": {"source_sha256": "a" * 64}, "blocks": [
+        blk("p0-b0001", "paragraph", "1. 사전 설정 스티비는 이메일 마케팅 플랫폼이다."),
+        blk("p0-b0002", "paragraph", "본문은 이렇게 끝난다. 2. 메시지 전송 구성"),
+        blk("p0-b0003", "paragraph", "쪽 장식" + "가" * 90 + " 본문의 시작")]}
+
+
+def test_a_split_says_what_its_two_parts_are():
+    """A title run into the text under it is cut off and made a heading in one correction:
+    the part after the cut has no id when the reviewer writes, so the split names its kind."""
+    from pubify.convert import apply_overrides
+
+    ir = _title_run_into_text()
+    ovs, rejected = translate(ir, [
+        {"action": "split", "block_id": "p0-b0001", "before_text": "스티비는", "first_kind": "heading", "reason": "소제목"},
+        {"action": "split", "block_id": "p0-b0002", "before_text": "2. 메시지", "second_kind": "heading", "first_kind": "paragraph"},
+    ], "m")
+    assert not rejected
+    assert [(o["id"], o["action"], o["block_id"], o.get("kind")) for o in ovs] == [
+        ("m-1", "split", "p0-b0001", None), ("m-1a", "set_kind", "p0-b0001", "heading"),
+        ("m-2", "split", "p0-b0002", None), ("m-2b", "set_kind", "p0-b0002s1", "heading")]  # a part that keeps the kind needs no entry
+    assert "target" in ovs[1] and "target" not in ovs[3]
+    apply_overrides(ir, {"schema": "techbook.overrides", "schema_version": "0.2", "source_sha256": "a" * 64, "overrides": ovs})
+    assert [(b["id"], b["kind"], b["content"]["text"]) for b in ir["blocks"][:4]] == [
+        ("p0-b0001", "heading", "1. 사전 설정"), ("p0-b0001s1", "paragraph", "스티비는 이메일 마케팅 플랫폼이다."),
+        ("p0-b0002", "paragraph", "본문은 이렇게 끝난다."), ("p0-b0002s1", "heading", "2. 메시지 전송 구성")]
+
+
+def test_a_split_cannot_hide_text_or_name_an_unknown_kind():
+    ir = _title_run_into_text()
+    ovs, rejected = translate(ir, [
+        {"action": "split", "block_id": "p0-b0003", "before_text": "본문의 시작", "first_kind": "page_artifact"},
+        {"action": "split", "block_id": "p0-b0001", "before_text": "스티비는", "second_kind": "title"},
+        {"action": "split", "block_id": "p0-b0002", "before_text": "2. 메시지", "second_kind": "page_artifact"},
+    ], "m")
+    assert [r["rejected"].split(" ")[0] for r in rejected] == ["first_kind", "second_kind"]
+    assert "hide" in rejected[0]["rejected"] and "one of" in rejected[1]["rejected"]
+    assert [(o["action"], o["block_id"]) for o in ovs] == [("split", "p0-b0002"), ("set_kind", "p0-b0002s1")]
+
+
+def test_items_counted_with_bare_figures_get_no_bullet():
+    """"1 Open the console" / "2 Pick the balancer": the figures follow one another, so they
+    are the printed numbers; a lone figure at the start of an item is its text."""
+    from pubify.publish.xhtml import _counted
+
+    item = lambda bid, text, kind="list": {"id": bid, "kind": kind, "content": {"text": text}}  # noqa: E731
+    blocks = [item("a", "1 Open the console."), item("b", "2 Pick the balancer."), item("n", "12", "page_artifact"),
+              item("c", "3 Delete it."), item("d", "A paragraph.", "paragraph"), item("e", "4 cores are enough."),
+              item("f", "• 8 GB of memory"), item("g", "1 Open the other console."), item("h", "20 minutes later it is gone.")]
+    assert _counted(blocks) == {"a", "b", "c"}
+
+
+def test_the_reviewer_puts_back_a_word_space_and_nothing_else():
+    """A Korean line may end inside a word or between two: where the text layer does not say,
+    only a reader knows. The reviewer marks the place; the correction adds spaces only."""
+    ir = _title_run_into_text()
+    ir["blocks"][0]["content"]["text"] = "기업에일임하고 단위또는 기업에 맡긴다."
+    ovs, rejected = translate(ir, [
+        {"action": "add_space", "block_id": "p0-b0001", "at": ["기업에|일임", "단위|또는"]},
+        {"action": "add_space", "block_id": "p0-b0001", "at": ["기업에|"]},           # nothing after the mark
+        {"action": "add_space", "block_id": "p0-b0001", "at": ["에|일"]},             # fine: once in the block
+        {"action": "add_space", "block_id": "p0-b0001", "at": ["기업|에"]},           # twice in the block
+        {"action": "add_space", "block_id": "p0-b0001", "at": ["기업을|일임"]},        # not the block's text
+        {"action": "add_space", "block_id": "p0-b0001", "at": []},
+    ], "m")
+    assert [(o["action"], o["text"]) for o in ovs] == [("replace_text", "기업에 일임하고 단위 또는 기업에 맡긴다."),
+                                                       ("replace_text", "기업에 일임하고 단위또는 기업에 맡긴다.")]
+    assert len(rejected) == 4 and all("at must list" in r["rejected"] for r in rejected)
+    assert all(o["text"].replace(" ", "") == ir["blocks"][0]["content"]["text"].replace(" ", "") for o in ovs)
+
+
+def test_a_block_over_the_top_edge_of_the_page_is_still_drawn(tmp_path):
+    """The reviewer's page picture names each block over its box; a box that starts above
+    the page (or is given upside down) stopped the whole bundle."""
+    from pubify.review.model import _boxed_page
+
+    class _Page:
+        def render(self, scale):
+            return self
+
+        def to_pil(self):
+            return Image.new("RGB", (200, 300), "white")
+
+    blocks = [{"id": "p0-b0001", "kind": "figure", "source_spans": [{"page_index": 0, "bbox": [10, -8, 90, 40]}]},
+              {"id": "p0-b0002", "kind": "paragraph", "source_spans": [{"page_index": 0, "bbox": [10, 120, 90, 100]}]}]
+    _boxed_page({0: _Page()}, {"page_index": 0, "canonical_width": 100}, blocks, tmp_path / "p.png")
+    assert (tmp_path / "p.png").stat().st_size > 0

@@ -11,12 +11,10 @@ from pubify.cache import StageCache
 from pubify.convert import convert, convert_batch
 from pubify.engines import hybrid
 from pubify.engines.native import extract
-from pubify.preflight import sha256_file
 from pubify.publish.epub import _nested_ol
 from pubify.publish.xhtml import render
 from pubify.qa.checks import epubcheck_available
 from pubify.qa.fidelity import evaluate as fidelity
-from pubify.reader import RecordError, record
 from pubify.structure import build_sections, chapters
 from pubify.convert import epub_path
 
@@ -140,17 +138,16 @@ def test_stage_cache_round_trip(tmp_path):
     assert StageCache.key(a=1, b=[2, 3]) == k != StageCache.key(a=1, b=[3, 2])
 
 
-@needs_epubcheck
 def test_batch_isolates_failures_and_resumes(synthetic_dir, tmp_path):
     out = tmp_path / "books"
     pdfs = [synthetic_dir / "text_mixed.pdf", synthetic_dir / "not_a_pdf.pdf", synthetic_dir / "mixed.pdf"]
-    code = convert_batch(pdfs, out, tables="native", cache_dir=tmp_path / "cache")
+    code = convert_batch(pdfs, out, tables="native", epubcheck=False, cache_dir=tmp_path / "cache")
     status = json.loads((out / "batch-status.json").read_text(encoding="utf-8"))
     by_name = {b["file_name"]: b for b in status["books"]}
     assert by_name["not_a_pdf.pdf"]["exit_code"] == exitcodes.INPUT_FAILURE
     assert by_name["text_mixed.pdf"]["status"] == by_name["mixed.pdf"]["status"] == "done"
     assert code == exitcodes.INPUT_FAILURE  # worst book decides the batch exit code
-    convert_batch(pdfs, out, resume=True, tables="native", cache_dir=tmp_path / "cache")
+    convert_batch(pdfs, out, resume=True, tables="native", epubcheck=False, cache_dir=tmp_path / "cache")
     again = {b["file_name"]: b for b in json.loads((out / "batch-status.json").read_text(encoding="utf-8"))["books"]}
     assert again["text_mixed.pdf"]["status"] == "skipped" and again["mixed.pdf"]["status"] == "skipped"
 
@@ -183,6 +180,7 @@ def test_native_page_cache_is_reused(synthetic_dir, tmp_path):
     assert (epub_path(out1)).read_bytes() == (epub_path(out2)).read_bytes()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(not hybrid.available(), reason="Docling not installed")
 @needs_epubcheck
 def test_convert_with_real_docling_hybrid(synthetic_dir, tmp_path):
@@ -193,38 +191,7 @@ def test_convert_with_real_docling_hybrid(synthetic_dir, tmp_path):
     assert qa["epubcheck"]["status"] == "PASS" and qa["roundtrip"]["status"] == "PASS"
 
 
-# ------------------------------------------------------------------ reader axis, fidelity
-
-
-def _reader_result(epub, status="PASS"):
-    return {"schema": "techbook.reader-test", "schema_version": "0.2", "epub_sha256": sha256_file(epub), "device": "iPhone (test)", "os": "iOS",
-            "app": "Apple Books", "settings": ["font M, portrait, light"], "checks": [{"id": "R01", "status": status}], "status": status,
-            "tester": "test", "tested_at": "2026-11-25"}
-
-
-@needs_epubcheck
-def test_record_reader_updates_axis_but_not_verified_without_fidelity(synthetic_dir, tmp_path):
-    out = tmp_path / "r"
-    convert(synthetic_dir / "text_mixed.pdf", out, tables="native")
-    res = tmp_path / "result.json"
-    res.write_text(json.dumps(_reader_result(epub_path(out))), encoding="utf-8")
-    code = record(out, res)
-    status = json.loads((out / "run-status.json").read_text(encoding="utf-8"))
-    assert status["reader"]["status"] == "PASS" and status["reader"]["app"] == "Apple Books"
-    assert status["verified"] is False and status["artifact_label"] == "preview" and code == exitcodes.REVIEW
-    assert schemas.errors("run-status", status) == []
-
-
-@needs_epubcheck
-def test_record_reader_rejects_another_build(synthetic_dir, tmp_path):
-    out = tmp_path / "r2"
-    convert(synthetic_dir / "text_mixed.pdf", out, tables="native", epubcheck=False)
-    bad = _reader_result(epub_path(out))
-    bad["epub_sha256"] = "0" * 64
-    res = tmp_path / "bad.json"
-    res.write_text(json.dumps(bad), encoding="utf-8")
-    with pytest.raises(RecordError):
-        record(out, res)
+# ------------------------------------------------------------------ fidelity
 
 
 def test_fidelity_axis_from_golden(synthetic_dir):
@@ -242,9 +209,8 @@ def test_fidelity_axis_from_golden(synthetic_dir):
 
 
 @needs_epubcheck
-def test_epub_has_chapter_documents_and_page_list(synthetic_dir, tmp_path):
-    out = tmp_path / "s"
-    convert(synthetic_dir / "text_mixed.pdf", out, tables="native")
+def test_epub_has_chapter_documents_and_page_list(mixed_book):
+    out = mixed_book[0]
     with zipfile.ZipFile(epub_path(out)) as z:
         names = [n for n in z.namelist() if n.endswith(".xhtml")]
         nav = z.read("EPUB/nav.xhtml").decode("utf-8")
@@ -341,9 +307,8 @@ def test_unusable_pdf_info_is_not_used_as_title_or_author(tmp_path):
 
 
 @needs_epubcheck
-def test_epub_carries_creator_cover_and_ncx(synthetic_dir, tmp_path):
-    out = tmp_path / "m"
-    code = convert(synthetic_dir / "text_mixed.pdf", out, tables="native", authors=["Writer"])
+def test_epub_carries_creator_cover_and_ncx(mixed_book):
+    out, code = mixed_book  # converted with authors=["Writer"]
     epub = epub_path(out)
     assert epub.name == "text_mixed.epub" and code != 4
     with zipfile.ZipFile(epub) as z:
@@ -493,7 +458,7 @@ def test_a_toc_that_sets_an_underscore_before_its_page_numbers(tmp_path):
         c.showPage()
     c.save()
     out = tmp_path / "u"
-    convert(pdf, out, tables="native")
+    convert(pdf, out, tables="native", epubcheck=False)
     ir = json.loads((out / "content.json").read_text(encoding="utf-8"))["ir"]
     entries = {b["content"]["text"]: b["content"] for b in ir["blocks"] if "toc" in b["content"]}
     assert entries["Prologue"]["toc"] == {"label": "002", "target_page": 2}
@@ -885,3 +850,64 @@ def test_small_print_on_pages_without_a_note_is_not_joined():
         _blk("p1-b1", "footnote", 1, [85, 500, 400, 520], text="another label on the next page"),
     ]}
     assert join_footnotes_across_pages(ir) == 0 and len(ir["blocks"]) == 2
+
+
+def test_a_paragraph_goes_on_over_the_page_in_its_own_type():
+    """Body text cut at the foot of a page goes on in body text: the note in small type
+    beside the picture that opens the next page is passed over, and so is a page of nothing
+    but pictures. A paragraph in another type than the body is not joined to body text
+    (a chapter title in display type before its first paragraph)."""
+    from pubify.cleanup import join_across_pages
+
+    body = "본문 문단은 쪽의 본문 폭을 꽉 채우는 긴 문장으로 이어지며 쪽 끝에서 끊겨 다음 쪽으로 넘어가는"
+
+    def para(bid, page, box, text, size):
+        b = _blk(bid, "paragraph", page, box, text=text)
+        b["content"]["type_size"] = size
+        return b
+
+    first = [para("p0-b1", 0, [60, 100, 460, 300], body + " 내용이다. " + body + ".", 11.4),
+             para("p0-b2", 0, [60, 600, 460, 700], body + " 그런", 11.4)]
+    note = para("p1-b2", 1, [80, 348, 362, 379], "1580년대의 전형적인 생산장 발효 중인 식물이 섞여 있다", 8.1)
+    rest = para("p1-b3", 1, [60, 410, 460, 500], "데 산맥과 가까운 곳에서는 사정이 달랐습니다.", 11.4)
+    ir = {"blocks": first + [_blk("p1-b1", "figure", 1, [27, 61, 392, 340]), note, rest]}
+    assert join_across_pages(ir) == 1
+    assert [b["id"] for b in ir["blocks"]] == ["p0-b1", "p0-b2", "p1-b1", "p1-b2"]
+    assert ir["blocks"][1]["content"]["text"].endswith("그런데 산맥과 가까운 곳에서는 사정이 달랐습니다.")
+    # a page of pictures between
+    first = [para("p0-b1", 0, [60, 100, 460, 300], body + " 내용이다. " + body + ".", 11.4),
+             para("p0-b2", 0, [60, 600, 460, 700], body + " 바꾸었습", 11.4)]
+    ir = {"blocks": first + [_blk("p1-b1", "figure", 1, [80, 84, 363, 491]), para("p1-b2", 1, [80, 498, 139, 505], "방적기와 역직기", 8.1),
+                             para("p2-b1", 2, [57, 62, 77, 72], "니다.", 11.4)]}
+    assert join_across_pages(ir) == 1 and ir["blocks"][1]["content"]["text"].endswith("바꾸었습니다.")
+    # little of the page between was read: its text is not in what we have, and nothing goes on over it
+    first = [para("p0-b1", 0, [60, 100, 460, 300], body + " 내용이다. " + body + ".", 11.4),
+             para("p0-b2", 0, [60, 600, 460, 700], body + " 이 상태만으로는 호", 11.4)]
+    ir = {"pages": [{"page_index": n, "mediabox": [0, 0, 480, 680]} for n in range(3)],
+          "blocks": first + [_blk("p1-b1", "figure", 1, [187, 338, 306, 442]), para("p2-b1", 2, [58, 57, 164, 67], "예시라고 할 수 있습니다.", 11.4)]}
+    assert join_across_pages(ir) == 0
+    # a title in display type and the paragraph after it
+    ir = {"blocks": [para("p0-b1", 0, [60, 100, 460, 300], body + " 내용이다. " + body + ".", 11.4),
+                     para("p0-b2", 0, [60, 600, 460, 700], "세상에서 제일 차가운 노벨상을 받은 사람들의 이야기를 여기에 적는다 그리고", 79.4),
+                     para("p1-b1", 1, [60, 60, 460, 200], "1911년 4월 8일. 네 명이 모였다.", 11.4)]}
+    assert join_across_pages(ir) == 0
+
+
+def test_an_index_entry_is_not_joined_over_the_page():
+    """A narrow entry that ends in page numbers is an index entry: the next page starts
+    another. Body text that ends in a number, set full width, still goes on (ADR-143)."""
+    from pubify.cleanup import join_across_pages
+
+    body = "본문 문단은 쪽의 본문 폭을 꽉 채우는 긴 문장으로 이어지며 쪽 끝에서 끊겨 다음 쪽으로 넘어가는"
+    wide = [_blk("p0-b1", "paragraph", 0, [60, 100, 460, 300], text=body + " 내용이다. " + body + ".")]
+    entry = "지속 가능한 데이터 형식과 그 쓰임새를 다루는 곳 23, 39, 51, 52, 53, 61, 212, 213, 255, 265"
+    ir = {"blocks": wide + [_blk("p0-b2", "paragraph", 0, [60, 600, 190, 700], text=entry),
+                            _blk("p1-b1", "paragraph", 1, [60, 60, 190, 200], text="봉건적 반동 23, 39")]}
+    assert join_across_pages(ir) == 0
+    # its page numbers go on over the page
+    ir = {"blocks": wide + [_blk("p0-b2", "paragraph", 0, [60, 600, 190, 700], text=entry + ","),
+                            _blk("p1-b1", "paragraph", 1, [60, 60, 190, 200], text="266, 277, 279")]}
+    assert join_across_pages(ir) == 1
+    ir = {"blocks": wide + [_blk("p0-b2", "paragraph", 0, [60, 600, 460, 700], text=body + " 버전 3"),
+                            _blk("p1-b1", "paragraph", 1, [60, 60, 460, 200], text="에서 달라진 점을 살펴본다.")]}
+    assert join_across_pages(ir) == 1

@@ -85,6 +85,9 @@ def test_the_viewer_shows_the_source_page_beside_the_screen(book):
     assert 'id="srcimg"' in html and "/source/${src.at}.jpg" in html and 'id="showsrc"' in html
     # a screen in the middle of a long block names no page: the page before it is shown
     assert "if (first === null && before !== null) first = last = before;" in html
+    # of two pages on one screen the one that takes most of it is shown, counted by what is on the screen
+    assert "for (const c of e.getClientRects())" in html and "if (area > most) { at = n; most = area; }" in html
+    assert "src = {first, last, at, most: at};" in html and "at: first}" not in html
     # the bar keeps the room of the place it names: a longer one does not push the screen down
     assert re.search(r"#where \{[^}]*min-width:25em[^}]*white-space:nowrap", html) and "new ResizeObserver(fit).observe" in html
     from pubify.app.page import PAGE_HTML
@@ -105,10 +108,10 @@ def test_the_cover_has_its_page_to_itself():
     assert "figure.cover { break-after: page; page-break-after: always; }" in profile.css()
     # so has a leaf of the front matter (ADR-120)
     assert "div.leaf { break-before: column !important; break-after: column !important; }" in VIEWER_HTML
-    # a printed table of contents starts a page, and its later pages run on (ADR-122)
-    assert "ul.printed-toc { break-before: column !important; }" in VIEWER_HTML
-    assert "ul.printed-toc ~ ul.printed-toc { break-before: auto !important; }" in VIEWER_HTML
-    assert "ul.printed-toc { break-before: page; page-break-before: always; }" in profile.css()
+    # a printed table of contents has its pages to itself, its title with the entries (ADR-122, ADR-128)
+    assert "div.toc-pages { break-before: column !important; break-after: column !important; }" in VIEWER_HTML
+    assert "div.toc-pages { break-before: page; page-break-before: always; break-after: page; page-break-after: always; }" in profile.css()
+    assert "ul.printed-toc { break-before" not in VIEWER_HTML + profile.css()  # the list alone left its title on the page before
 
 
 def test_a_callout_is_shown_at_the_end_of_its_code_line_and_is_not_code():

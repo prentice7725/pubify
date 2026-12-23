@@ -1,4 +1,4 @@
-"""End-to-end smoke for `pubify review` (contract TR-M2-REVIEW AC-03).
+"""End-to-end smoke for the review page (`pubify.review.server`; contract TR-M2-REVIEW AC-03).
 
 Builds a three-page PDF, converts it, starts the review server on a free port, applies
 five corrections through its HTTP API the way the page does (a kind change, a text

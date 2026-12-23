@@ -163,3 +163,84 @@ def test_figure_on_either_side_of_its_caption_is_in_place():
     elsewhere = {"flow": f"{FIG} before the figure Figure 1 caption text after the figure", "code_blocks": []}
     assert placement_metrics(unit, swapped)["figure_placed"] == 1
     assert placement_metrics(unit, elsewhere)["figure_placed"] == 0
+
+
+def test_page_score_draws_the_same_pages_twice_and_counts_blind(tmp_path):
+    """Two conversions of the same books get the same pages; mixed under neutral names,
+    the key puts each grade back with its conversion."""
+    import json
+
+    from bench import pagescore
+
+    books = []
+    for run in ("old", "new"):
+        for label, pages in (("a", 200), ("b", 80), ("short", 30)):
+            out = tmp_path / run / label
+            out.mkdir(parents=True)
+            (out / "qa-report.json").write_text(json.dumps({"pages": list(range(pages)), "coverage": {"scan_like_pages": []}}), encoding="utf-8")
+            if run == "old":
+                books.append((label, tmp_path / f"{label}.pdf", out))
+    picks = pagescore.draw(books, 12, 7)
+    assert "short" not in picks and sum(map(len, picks.values())) >= 8
+    assert picks == pagescore.draw([(lb, p, tmp_path / "new" / lb) for lb, p, _ in books], 12, 7)
+    assert all(pagescore.FRONT <= p < 200 - pagescore.BACK for p in picks["a"])
+    for run in ("old", "new"):
+        for label, pages in picks.items():
+            for p in pages:
+                (tmp_path / run / label / f"cmp_{p}.png").write_bytes(run.encode())
+        (tmp_path / run / "picks.json").write_text(json.dumps(picks), encoding="utf-8")
+    key = pagescore.pack(tmp_path / "blind", {"old": tmp_path / "old", "new": tmp_path / "new"})
+    n = sum(map(len, picks.values()))
+    assert len(key) == 2 * n and not (tmp_path / "blind" / "key.json").exists()
+    assert all((tmp_path / "blind" / f"{item}_cmp.png").read_bytes().decode() == v["sample"] for item, v in key.items())
+    grades = [{"item": item, "grade": "MAJOR" if v["sample"] == "old" else "CLEAN"} for item, v in key.items()]
+    t = pagescore.tally(key, grades + [{"item": "i999", "grade": "CLEAN"}, {"item": "i001", "grade": "?"}])
+    assert t["old"]["MAJOR"] == n and t["new"]["CLEAN"] == n and t["new"]["clean_or_minor_share"] == 1.0 and len(t["old"]["major"]) == n
+
+
+def _book_with_pages(folder, pages):
+    import zipfile
+
+    folder.mkdir(parents=True)
+    body = "".join(f'<p id="b{p}" data-source-page="{p}">{t}</p>' for p, t in pages.items())
+    with zipfile.ZipFile(folder / "book.epub", "w") as z:
+        z.writestr("EPUB/ch001.xhtml", f"<html><body>{body}</body></html>")
+
+
+def test_paired_page_score_takes_the_pages_that_changed_and_hides_which_is_later(tmp_path):
+    """A change is measured on the pages it changed. Each page is shown both ways under
+    letters given by a coin, and the key turns the grader's "x is better" back into
+    before or after."""
+    import json
+
+    from bench import pagescore
+
+    _book_with_pages(tmp_path / "old" / "a", {p: f"text {p}" for p in range(30)})
+    _book_with_pages(tmp_path / "new" / "a", {p: f"text {p}" if p % 5 else f"<b>text</b> {p}" for p in range(30)})
+    assert pagescore.changed(tmp_path / "old" / "a", tmp_path / "new" / "a") == ([0, 5, 10, 15, 20, 25], 30)
+    assert pagescore.changed(tmp_path / "old" / "a", tmp_path / "old" / "a") == ([], 30)
+
+    src = tmp_path / "pairs"
+    picks = {"a": [0, 5, 10, 15, 20, 25]}
+    for side in ("before", "after"):
+        (src / side / "a").mkdir(parents=True)
+        for p in picks["a"]:
+            if (side, p) != ("after", 25):  # one page the later conversion could not show
+                (src / side / "a" / f"cmp_{p}.png").write_bytes(side.encode())
+    (src / "pairs.json").write_text(json.dumps({"pages": picks}), encoding="utf-8")
+    key = pagescore.pack_pairs(tmp_path / "blind", src, seed=3)
+    assert len(key) == 5 and {k["x"] for k in key.values()} == {"before", "after"}  # the coin fell both ways
+    for item, k in key.items():
+        assert (tmp_path / "blind" / f"{item}_x_cmp.png").read_bytes().decode() == k["x"]
+        assert (tmp_path / "blind" / f"{item}_y_cmp.png").read_bytes().decode() == k["y"]
+    items = sorted(key)
+    later = {i: "x" if key[i]["x"] == "after" else "y" for i in items}
+    earlier = {i: "y" if later[i] == "x" else "x" for i in items}
+    grades = [{"item": i, later[i]: "MINOR", earlier[i]: "MAJOR", "better": later[i]} for i in items[:3]]
+    grades += [{"item": items[3], "x": "CLEAN", "y": "CLEAN", "better": "same"},
+               {"item": items[4], later[items[4]]: "MAJOR", earlier[items[4]]: "MINOR", "better": earlier[items[4]], "why": "lost a line"},
+               {"item": "i999", "x": "CLEAN", "y": "CLEAN", "better": "same"}, {"item": items[0], "x": "?", "y": "CLEAN", "better": "x"}]
+    t = pagescore.tally_pairs(key, grades)
+    assert (t["pages"], t["after_better"], t["before_better"], t["same"]) == (5, 3, 1, 1)
+    assert t["before"] == {"CLEAN": 1, "MINOR": 1, "MAJOR": 3} and t["after"] == {"CLEAN": 1, "MINOR": 3, "MAJOR": 1}
+    assert len(t["worse"]) == 1 and "lost a line" in t["worse"][0]

@@ -1,6 +1,6 @@
 """End-to-end smoke for `pubify convert` (contract TR-M0C AC-02).
 
-Converts the public synthetic fixtures with both writers through the real CLI
+Converts the public synthetic fixtures through the real CLI
 into a temporary directory and checks: exit code contract, EPUBCheck PASS,
 IR/EPUB round trip PASS, schema-valid status and QA files, unchanged inputs,
 and that an unreadable file exits with 3.
@@ -33,35 +33,32 @@ def sha(p: Path) -> str:
 CACHE = Path(tempfile.mkdtemp(prefix="pubify-convert-e2e-cache-"))
 
 
-def run(pdf: Path, out: Path, writer: str) -> int:
-    # Both writers share the stage cache, so Docling runs once per fixture.
-    return subprocess.run([sys.executable, "-m", "pubify", "convert", str(pdf), "--out", str(out), "--writer", writer, "--cache-dir", str(CACHE)],
+def run(pdf: Path, out: Path) -> int:
+    return subprocess.run([sys.executable, "-m", "pubify", "convert", str(pdf), "--out", str(out), "--cache-dir", str(CACHE)],
                           capture_output=True, text=True, encoding="utf-8", cwd=ROOT).returncode
 
 
 def check(pdf: Path, tmp: Path) -> tuple[list[str], list[str]]:
-    """Both writers for one fixture, one after the other so they share its cache."""
     lines, failures = [], []
     before = sha(pdf)
-    for writer in ("direct", "pandoc"):
-        out = tmp / f"{pdf.stem}-{writer}"
-        rc = run(pdf, out, writer)
-        status = json.loads((out / "run-status.json").read_text(encoding="utf-8"))
-        qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
-        problems = schemas.errors("run-status", status) + schemas.errors("qa-report", qa)
-        rt = qa["roundtrip"]
-        code_ok = rt["code_exact_by_id"] + rt["code_exact_by_content"] == rt["code_blocks"]
-        lines.append(f"{pdf.name:22} {writer:6} exit={rc} epubcheck={qa['epubcheck']['status']}({qa['epubcheck'].get('errors')}e/{qa['epubcheck'].get('warnings')}w) "
-                     f"roundtrip={rt['status']} code={rt['code_exact_by_id']}+{rt['code_exact_by_content']}/{rt['code_blocks']} "
-                     f"ids={rt['ids_kept']}/{rt['ids_expected']} pagebreaks={rt['pagebreaks_in_epub']}/{rt['pagebreaks_expected']}")
-        if rc != 2:
-            failures.append(f"{pdf.name}/{writer}: exit {rc} != 2")
-        if qa["epubcheck"]["status"] != "PASS":
-            failures.append(f"{pdf.name}/{writer}: EPUBCheck {qa['epubcheck']['status']} {qa['epubcheck'].get('messages', [])[:2]}")
-        if rt["status"] != "PASS" or not code_ok:
-            failures.append(f"{pdf.name}/{writer}: round trip {rt['status']} code_ok={code_ok}")
-        if problems:
-            failures.append(f"{pdf.name}/{writer}: schema {problems[:2]}")
+    out = tmp / pdf.stem
+    rc = run(pdf, out)
+    status = json.loads((out / "run-status.json").read_text(encoding="utf-8"))
+    qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
+    problems = schemas.errors("run-status", status) + schemas.errors("qa-report", qa)
+    rt = qa["roundtrip"]
+    code_ok = rt["code_exact_by_id"] + rt["code_exact_by_content"] == rt["code_blocks"]
+    lines.append(f"{pdf.name:22} exit={rc} epubcheck={qa['epubcheck']['status']}({qa['epubcheck'].get('errors')}e/{qa['epubcheck'].get('warnings')}w) "
+                 f"roundtrip={rt['status']} code={rt['code_exact_by_id']}+{rt['code_exact_by_content']}/{rt['code_blocks']} "
+                 f"ids={rt['ids_kept']}/{rt['ids_expected']} pagebreaks={rt['pagebreaks_in_epub']}/{rt['pagebreaks_expected']}")
+    if rc != 2:
+        failures.append(f"{pdf.name}: exit {rc} != 2")
+    if qa["epubcheck"]["status"] != "PASS":
+        failures.append(f"{pdf.name}: EPUBCheck {qa['epubcheck']['status']} {qa['epubcheck'].get('messages', [])[:2]}")
+    if rt["status"] != "PASS" or not code_ok:
+        failures.append(f"{pdf.name}: round trip {rt['status']} code_ok={code_ok}")
+    if problems:
+        failures.append(f"{pdf.name}: schema {problems[:2]}")
     if sha(pdf) != before:
         failures.append(f"{pdf.name}: input changed")
     return lines, failures
@@ -76,13 +73,13 @@ def main() -> int:
     # Each conversion is its own process; the fixtures run side by side (REQ-04) and
     # report in input order.
     with ThreadPoolExecutor(max_workers=len(INPUTS) + 1) as pool:
-        bad = pool.submit(run, SYN / "not_a_pdf.pdf", tmp / "bad", "direct")
+        bad = pool.submit(run, SYN / "not_a_pdf.pdf", tmp / "bad")
         results = list(pool.map(lambda pdf: check(pdf, tmp), INPUTS))
         rc = bad.result()
     for lines, fails in results:
         print("\n".join(lines))
         failures += fails
-    print(f"{'not_a_pdf.pdf':22} direct exit={rc}")
+    print(f"{'not_a_pdf.pdf':22} exit={rc}")
     if rc != 3:
         failures.append(f"not_a_pdf.pdf: exit {rc} != 3")
     if failures:

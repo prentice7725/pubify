@@ -34,6 +34,21 @@ WIDE_TABLE_COLUMNS = 5
 # A list item that carries its printed number ("1.", "(a)", "①") keeps it as text, so a
 # copy matches the book; the item then shows no bullet of its own.
 _NUMBERED_ITEM = re.compile(r"\s*(?:\(?(?:\d{1,3}|[A-Za-z])[.)]|[①-⑳])\s")
+_BARE_NUMBER = re.compile(r"\s*(\d{1,2})\s+\D")
+_BULLETS = "・•●○◆◇■□▪‣-– ￭∙·"
+
+
+def _counted(blocks: list[dict]) -> set[str]:
+    """The list items numbered with a bare figure ("1 Open the console"): a figure alone
+    says little, so only where the item before or after it carries the next one."""
+    out, prev = set(), None
+    for b in blocks:
+        m = _BARE_NUMBER.match(b["content"]["text"].lstrip(_BULLETS)) if b["kind"] == "list" and "toc" not in b["content"] else None
+        if m and prev is not None and int(m.group(1)) == prev[1] + 1:
+            out |= {prev[0], b["id"]}
+        if b["kind"] != "page_artifact":
+            prev = (b["id"], int(m.group(1))) if m else None
+    return out
 
 
 @dataclass
@@ -277,6 +292,10 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
 
     leaves = front_leaves(ir)
     in_leaf = False
+    # the pages of a printed table of contents are held together, the title with the entries:
+    # they start a page and what follows starts the next (ADR-128)
+    toc_pages = {b["source_spans"][0]["page_index"] for b in blocks if "printed_toc" in b["provenance"]["transforms"]}
+    in_toc = False
     in_aside: str | None = None  # the drawn box the blocks being written stand in (ADR-122)
     out = Rendered(body="")
     parts: list[str] = []
@@ -284,6 +303,7 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
     cropper = cropper or _Cropper(pdf_path, page_offset or {})
     emitted_pages = set() if emitted_pages is None else emitted_pages
     current_page = None
+    counted = _counted(blocks)
     in_list = False
     in_list_cls: str | None = None
     try:
@@ -300,6 +320,13 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                 if in_leaf:
                     parts.append("</div>")
                     in_leaf = False
+                if in_toc and current_page not in toc_pages:
+                    # before the next page's marker: a link to that page opens it, not the contents
+                    parts.append("</div>")
+                    in_toc = False
+                if current_page in toc_pages and not in_toc:
+                    parts.append('<div class="toc-pages">')
+                    in_toc = True
                 if current_page in leaves:
                     # the page marker goes inside: it turns the page with the leaf
                     parts.append('<div class="leaf">')
@@ -348,13 +375,14 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                 if not in_list:
                     parts.append("<ul>")
                     in_list, in_list_cls = True, list_cls
-                text = c["text"].lstrip("・•●○◆◇■□▪‣-– ￭∙·")
-                numbered = ' class="numbered"' if _NUMBERED_ITEM.match(text) else ""
+                text = c["text"].lstrip(_BULLETS)
+                names = (["numbered"] if _NUMBERED_ITEM.match(text) or b["id"] in counted else []) + ([f"sub{min(c['level'], 2)}"] if c.get("level") else [])
+                numbered = f' class="{" ".join(names)}"' if names else ""
                 parts.append(f'<li id="{bid}"{numbered} {src}>{_with_refs(text, _refs(c), len(c["text"]) - len(text))}</li>')
             elif kind == "code":
                 cap = captions_for.get(b["id"])
                 if cap:
-                    parts.append(f'<p class="code-caption" id="{_xml_id(cap["id"])}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</p>')
+                    parts.append(f'<p class="code-caption" id="{_xml_id(cap["id"])}" data-source-page="{cap["source_spans"][0]["page_index"]}">{_with_refs(cap["content"]["text"], _refs(cap["content"]))}</p>')
                 hl = {a["line"] for a in c.get("annotations", []) if a["kind"] == "highlight"}
                 cls = "code long" if code_rows(c["logical_text"]) > LONG_CODE_ROWS else "code"
                 marks: dict[int, str] = {}
@@ -385,7 +413,23 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
                     cls = ' class="cover"'
                 elif "leaf_page" in b["provenance"]["transforms"]:
                     cls = ' class="page"'
-                parts.append(f'<figure id="{bid}"{cls} {src}><img src="{name}" alt="{_esc(alt)}"/>{figcap}</figure>')
+                cuts = [x for x in c.get("split_x", ()) if x0 + 10 < x < x1 - 10]
+                if cuts and not cls:
+                    # drawings joined side by side (ADR-140): a picture for each, in a row on a
+                    # wide screen and one over the other on a narrow one
+                    edges = [x0, *sorted(cuts), x1]
+                    imgs = []
+                    for k, (a_, b_) in enumerate(zip(edges, edges[1:])):
+                        pdata = cropper.crop(span["page_index"], [a_, y0, b_, y1], pad=0.0, photo=photo, without_text=bool(c.get("without_text")))
+                        ppng = pdata.startswith(b"\x89PNG")
+                        pname = f"img/{b['id']}-{k + 1}.{'png' if ppng else 'jpg'}"
+                        out.assets.append(Asset(pname, pdata, "image/png" if ppng else "image/jpeg"))
+                        share = 96.0 * (b_ - a_) / (x1 - x0)
+                        imgs.append(f'<img src="{pname}" alt="{_esc(alt) if k == 0 else ""}" style="width: {share:.1f}%"/>')
+                    out.assets.remove(next(a_ for a_ in out.assets if a_.name == name))
+                    parts.append(f'<figure id="{bid}" class="panels" {src}>{"".join(imgs)}{figcap}</figure>')
+                else:
+                    parts.append(f'<figure id="{bid}"{cls} {src}><img src="{name}" alt="{_esc(alt)}"/>{figcap}</figure>')
             elif kind == "footnote":
                 parts.append(_footnote(c, bid, src))
             else:
@@ -396,6 +440,8 @@ def _render(ir: dict, pdf_path: Path, page_offset: dict[int, int] | None, blocks
         if in_aside:
             parts.append("</aside>")
         if in_leaf:
+            parts.append("</div>")
+        if in_toc:
             parts.append("</div>")
     finally:
         if own_cropper:

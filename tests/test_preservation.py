@@ -188,8 +188,7 @@ def test_structure_link_targets():
     assert "no target" in found["t3"] and "page index 9" in found["t2"]
 
 
-def test_report_in_the_qa_report_cli_and_review_page(synthetic_dir, tmp_path, capsys):
-    from pubify.cli import main
+def test_report_in_the_qa_report_and_review_page(synthetic_dir, tmp_path):
     from pubify.review.server import ReviewApp
 
     pdf = synthetic_dir / "text_mixed.pdf"
@@ -198,11 +197,9 @@ def test_report_in_the_qa_report_cli_and_review_page(synthetic_dir, tmp_path, ca
     qa = json.loads((out / "qa-report.json").read_text(encoding="utf-8"))
     assert schemas.errors("qa-report", qa) == [] and qa["preservation"]["checked"] is True
     assert set(qa["preservation"]["counts"]) == set(P.RULES) and "preserve" in qa["timings"]
-    assert main(["check", str(out), "--pdf", str(pdf)]) == 0
-    assert out.name in capsys.readouterr().err
-    assert main(["check", str(out), "--pdf", str(pdf), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["counts"] == qa["preservation"]["counts"]
-    assert main(["check", str(out), "--pdf", str(synthetic_dir / "mixed.pdf")]) == 3
+    # checking the stored book again finds what the conversion recorded
+    ir = json.loads((out / "content.json").read_text(encoding="utf-8"))["ir"]
+    assert P.check(ir, pdf)["counts"] == qa["preservation"]["counts"]
     # the review page gets the findings of the last build
     qa["preservation"]["findings"] = [{"rule": "preserve.text_missing", "page_index": 1, "message": "m", "count": 9, "bbox": [1, 2, 3, 4]}]
     (out / "qa-report.json").write_text(json.dumps(qa), encoding="utf-8")

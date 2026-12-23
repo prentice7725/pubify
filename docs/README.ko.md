@@ -2,7 +2,7 @@
 
 기술서적 PDF를 iPhone에서 읽기 좋은 reflowable EPUB3로 바꾸면서 코드·표·그림의 정보 손실을 검출하는 로컬 도구. 설계 문서는 [docs/](README.md)에 있다. 영어 안내는 [README](../README.md).
 
-상태는 **알파**다. 한국어·일본어·영어 책 약 40권으로 개발했고, 처음 보는 조판에서는 틀릴 수 있다. 명령은 `app`(브라우저 변환 화면), `convert`·`convert-batch`(EPUB 생성과 검증), `review`(브라우저 검토·교정), `check`(보존 검사), `conventions`(책의 조판 관례), `model-review`(모델 검수), `reader-check`(폰 화면 점검), `tier`(책 등급 제안), `restyle`(재추출 없이 EPUB만 다시 만들기), `doctor`(외부 도구 점검), `inspect`(PDF 사전 분석), `extract`(Book IR만 생성), `record-reader`(실기기 확인 기록)다.
+상태는 **알파**다. 한국어·일본어·영어 책 약 40권으로 개발했고, 처음 보는 조판에서는 틀릴 수 있다. 명령은 `app`(브라우저 변환 화면), `convert`·`convert-batch`(EPUB 생성과 검증), `model-review`(모델 검수), `doctor`(외부 도구 점검)다. 쪽별 검토와 교정은 서재(`pubify app`)에서 책 카드의 검토 화면으로 한다.
 
 ## 준비
 
@@ -39,27 +39,28 @@ uv run pubify convert book.pdf
 - 지금 폴더에 `book.epub`이 생기고, 검사 보고서와 검토 페이지는 `book.techbook/`에 들어간다. 같은 이름의 EPUB이 이미 있는데 pubify가 만든 것이 아니면 덮어쓰지 않고 멈춘다(`--out`으로 폴더를 정하면 된다).
 - 끝나면 EPUB 경로, EPUBCheck 결과, 원본과 대조해 볼 쪽이 나온다. 쪽번호는 PDF 뷰어처럼 1부터 센다.
 - 종료 코드: 0 변환됨(실패한 검사 없음), 3 입력 실패, 4 검사 실패. 예전처럼 "검토·실기기 확인 전"을 2로 받으려면 `--strict`를 준다.
-- 변환기는 규칙을 적용하기 전에 책의 조판 관례를 세고(ADR-113), 그 값은 `qa-report.json`의 `conventions`에 남는다. 잰 값이 틀렸으면 `<책 폴더>.conventions.json`으로 정한다. 지금 재는 관례는 셋이다: 코드 목록을 선 사이에 싣는지(`listing_rules`), 바탕색 상자에 싣는지(`listing_boxes`), 목록 머리에 언어 이름 딱지를 다는지(`listing_badges`). `pubify conventions show <책 폴더> <PDF>`로 본다. 세어서 정하지 못한 관례는 `pubify conventions ask <책 폴더> <PDF>`로 모델에게 표본 쪽을 보여 주고 묻는다(ADR-114, Claude Code 필요).
+- 변환기는 규칙을 적용하기 전에 책의 조판 관례를 세고(ADR-113), 그 값은 `qa-report.json`의 `conventions`에 남는다. 잰 값이 틀렸으면 `<책 폴더>.conventions.json`으로 정한다. 지금 재는 관례는 셋이다: 코드 목록을 선 사이에 싣는지(`listing_rules`), 바탕색 상자에 싣는지(`listing_boxes`), 목록 머리에 언어 이름 딱지를 다는지(`listing_badges`).
 - 코드에서 줄 번호, 번호 표시, 언어 딱지는 떼어 따로 둔다. 읽힌 글자가 책의 코드 어디에도 남지 않으면 보존 검사가 `preserve.code_dropped`로 알린다(ADR-117). 결함을 변환기와 모델 검수 중 누가 고치는지는 [RULES_AND_REVIEW.md](RULES_AND_REVIEW.md)에 있다.
 - 서재는 책을 두 권까지 동시에 변환한다(`pubify app --jobs N`으로 바꾼다, ADR-108). Docling은 그 환경의 PyTorch가 그래픽 카드를 쓸 수 있으면 그것으로 돈다(표가 많은 책에서 두 배 넘게 빠르다). GPU용 PyTorch는 직접 설치해야 하고, 프로세서로만 돌리려면 `TECHBOOK_DOCLING_DEVICE=cpu`(또는 설정 파일의 `docling_device`)를 준다.
 - 긴 책의 쪽은 작업 프로세스 여럿이 나눠 읽는다(ADR-107). 수는 환경 변수 `TECHBOOK_PAGE_JOBS`로 정하고, 1이면 차례로 읽는다.
 - 변환하는 동안 지금 단계와 읽은 쪽 수가 나온다. 서재에서는 책 카드에 나오고, 카드의 "로그" 링크로 마지막 변환의 기록(`convert.log`, 실패하면 traceback 포함)을 볼 수 있다. 명령줄에서는 `--quiet`로 끄고 `--log 파일`로 파일에도 남긴다(ADR-102).
-- `uv run pubify doctor`는 EPUBCheck·Docling·Pandoc을 찾았는지, 없으면 무엇이 빠지고 어떻게 설치하는지 보여 준다.
+- `uv run pubify doctor`는 EPUBCheck·Docling·Claude Code를 찾았는지, 없으면 무엇이 빠지고 어떻게 설치하는지 보여 준다.
 
 모델 검수는 서재(`pubify app`)의 "AI 검수" 단추나 `uv run pubify model-review run <책 출력 폴더> <PDF>`로 한다(ADR-084, ADR-089). 검수 모델이 원본 쪽과 휴대폰 화면을 비교해 제목·문단·그림·읽는 순서 같은 구조를 교정하고, 글자는 바꾸지 않는다. 교정한 쪽은 한 번 더 확인해 틀린 교정을 되돌린다. 서재에서는 진행 중인 검수를 취소할 수 있다(ADR-092). 교정을 넣기 전에 취소하면 책은 검수 전 그대로다.
 
 - 이 PC에 Claude Code가 설치되어 있고 로그인되어 있어야 한다. 휴대폰 화면 캡처에는 Playwright와 Chromium이 든 Python이 필요하다(`TECHBOOK_PLAYWRIGHT_PY`).
 - 쪽은 자동으로 고르거나(`--auto 12`) 직접 적는다(`--pages 33,365-369`, 한 번에 60쪽까지). 책 전체는 `--all`로 60쪽씩 차례로 보고, 멈추면 다음 실행이 남은 쪽부터 잇는다(ADR-103). 서재에서는 "AI 검수"를 누르면 뜨는 창에서 고른다. 단계별로 하려면 `pubify model-review bundle`과 `apply`를 쓴다.
 
-- 실기기로 옮기기 전에 `uv run pubify reader-check <책 출력 폴더>`로 폰 폭 화면에서 넘치는 표·낱말, 가로로 스크롤되는 상자, 깨진 그림·링크를 찾을 수 있다(Playwright가 있는 파이썬 필요, 결과는 `reader-check.json`). `--engine webkit`을 붙이면 Apple Books와 같은 계열인 WebKit으로 보고 결과를 `reader-check.webkit.json`에 따로 적는다(Playwright가 있는 파이썬으로 `python -m playwright install webkit`을 한 번 실행해 브라우저를 받아 둔다). PC 브라우저로 보는 것이라 실기기 확인을 대신하지 않는다.
-- 실기기 확인은 [docs/DEVICE_TEST.md](DEVICE_TEST.md)를 따라 하고 `uv run pubify record-reader <책 출력 폴더> --result reader-test.json`으로 기록한다.
+- 실기기 확인은 [docs/DEVICE_TEST.md](DEVICE_TEST.md)를 따라 한다. 결과를 `run-status.json`에 기록하는 명령은 없다.
 
 ## 테스트
 
 ```powershell
-uv run pytest -q
-uv run python tests/e2e/inspect_corpus.py --corpus books --fixtures tests/fixtures/synthetic --check-immutable
+uv run pytest -q -n 6 -m "not slow"
+uv run pytest -q -n 6
 ```
+
+첫 줄은 평소에 돌리는 것으로, Docling·wheel 설치·브라우저를 띄우는 테스트 몇 개(`slow`)를 뺀다. 둘째 줄은 전부이고 커밋 전에 돌린다. `-n 6`은 프로세스 여섯 개로 나눠 돌린다는 뜻이며, 빼면 하나씩 차례로 돈다.
 
 규칙을 바꾼 뒤에는 가진 책들로 전후를 비교한다(ADR-118). 달라진 쪽과, 규칙이 코드에 한 일의 수(이은 블록, 의심 표시, 뗀 딱지)가 나오고, 읽고서 보이지 않는 코드 글자가 늘면 실패한다. 스냅샷에는 책의 글이 들어 있으므로 git에 넣지 않는다.
 

@@ -1,18 +1,18 @@
-"""Where the external tools are: Docling, EPUBCheck, Pandoc, Java and Playwright.
+"""Where the external tools are: Docling, EPUBCheck, Java and Playwright.
 
 None of them is required. Each is looked for, in order:
 
 1. its environment variable (``TECHBOOK_DOCLING``, ``TECHBOOK_EPUBCHECK_JAR`` or
-   ``TECHBOOK_EPUBCHECK``, ``TECHBOOK_PANDOC``, ``TECHBOOK_JAVA``,
+   ``TECHBOOK_EPUBCHECK``, ``TECHBOOK_JAVA``,
    ``TECHBOOK_PLAYWRIGHT_PY``);
 2. the user's config file, ``~/.techbook/config.json`` or the file ``TECHBOOK_CONFIG``
    names, with the same keys in lower case without the prefix (``"docling"``,
-   ``"epubcheck_jar"``, ``"epubcheck"``, ``"pandoc"``, ``"java"``,
+   ``"epubcheck_jar"``, ``"epubcheck"``, ``"java"``,
    ``"playwright_python"``) and ``"engines_dir"``;
 3. an engines folder (``TECHBOOK_ENGINES_DIR`` or the config's ``engines_dir``) laid out
    as the development setup has it: ``venv-docling``, ``epubcheck-*/epubcheck.jar``,
-   ``pandoc/pandoc-*``, ``venv-playwright``;
-4. the PATH (``docling``, ``epubcheck``, ``pandoc``, ``java``).
+   ``venv-playwright``;
+4. the PATH (``docling``, ``epubcheck``, ``java``).
 
 A tool that is not found makes its stage report NOT_RUN or fall back; the conversion
 itself only needs the Python packages.
@@ -93,10 +93,6 @@ def java() -> str:
     return str(found) if found else "java"
 
 
-def pandoc() -> Path | None:
-    return _setting("TECHBOOK_PANDOC", "pandoc") or _in_engines(f"pandoc/pandoc-*/pandoc{_EXE}") or _on_path("pandoc")
-
-
 def playwright_python() -> Path | None:
     """A Python with Playwright installed, for the bench and review screenshots."""
     return _setting("TECHBOOK_PLAYWRIGHT_PY", "playwright_python") or _in_engines(f"venv-playwright/{_BIN}/python{_EXE}")
@@ -139,8 +135,6 @@ def report() -> list[dict]:
     for name, path, without, install in (
         ("Docling", docling(), "tables come from the native engine only (--tables hybrid falls back)",
          "pip install docling, in its own environment; then set TECHBOOK_DOCLING"),
-        ("Pandoc", pandoc(), "only `--writer pandoc` needs it; the default writer does not",
-         "https://pandoc.org/installing.html"),
         ("Claude Code", claude(), "the converter app cannot start a model review (the plugin still can)",
          "https://claude.com/claude-code; or set TECHBOOK_CLAUDE"),
     ):
